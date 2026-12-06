@@ -82,6 +82,13 @@ class DashboardDataProvider:
             pend_row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'pending';"
             ).fetchone()
+            gap_row = conn.execute("SELECT COUNT(*) AS cnt FROM downtime_gaps;").fetchone()
+
+        strategies_active = (
+            [s.strategy_id for s in self.config.portfolio if s.enabled]
+            if self.config.portfolio
+            else [self.config.strategy.name]
+        )
 
         return {
             "status": status,
@@ -95,12 +102,21 @@ class DashboardDataProvider:
             "unread_notifications": int(unread_row["cnt"] if unread_row else 0),
             "total_signals": int(sig_row["cnt"] if sig_row else 0),
             "pending_signals_count": int(pend_row["cnt"] if pend_row else 0),
+            "downtime_gaps_count": int(gap_row["cnt"] if gap_row else 0),
+            "strategies_active": strategies_active,
             "last_scan_ts": int(state["last_scan_ts"]) if state.get("last_scan_ts") else None,
             "halt_reason": state.get("halt_reason", ""),
             "pause_until_day": state.get("pause_until_day", ""),
             "last_unmonitored_gap": state.get("last_unmonitored_gap", ""),
             "stop_file_present": Path(self.config.paths.stop_file).exists(),
         }
+
+    def get_strategy_ids(self) -> list[str]:
+        ids = set(self.signal_repo.list_strategy_ids())
+        for slot in self.config.portfolio:
+            if slot.enabled:
+                ids.add(slot.strategy_id)
+        return sorted(ids)
 
     def get_watchlist_df(self) -> pd.DataFrame:
         items = self.watchlist_mgr.get_current_watchlist()
@@ -110,12 +126,31 @@ class DashboardDataProvider:
         events = self.watchlist_mgr.get_recent_events(limit=limit)
         return pd.DataFrame(events) if events else pd.DataFrame()
 
-    def get_signals_df(self, limit: int = 200) -> pd.DataFrame:
-        signals = self.signal_repo.list_signals(limit=limit)
+    def get_signals_df(
+        self,
+        limit: int = 200,
+        *,
+        strategy_id: str | None = None,
+    ) -> pd.DataFrame:
+        signals = self.signal_repo.list_signals(strategy_id=strategy_id, limit=limit)
         return pd.DataFrame(signals) if signals else pd.DataFrame()
 
-    def get_signal_ohlcv(self, symbol: str) -> pd.DataFrame:
-        return self.cache.load(self.config.exchange_id, symbol, self.config.strategy.tf_signal)
+    def get_signal_ohlcv(
+        self,
+        symbol: str,
+        *,
+        timeframe: str | None = None,
+        strategy_id: str | None = None,
+    ) -> pd.DataFrame:
+        tf = timeframe
+        if tf is None and strategy_id:
+            for slot in self.config.portfolio:
+                if slot.strategy_id == strategy_id:
+                    tf = slot.strategy.tf_signal
+                    break
+        if tf is None:
+            tf = self.config.strategy.tf_signal
+        return self.cache.load(self.config.exchange_id, symbol, tf)
 
     def get_open_positions_df(self) -> pd.DataFrame:
         with self.db.connection() as conn:
@@ -132,7 +167,7 @@ class DashboardDataProvider:
         with self.db.connection() as conn:
             rows = conn.execute(
                 """
-                SELECT t.*, p.symbol, p.opened_ts, p.closed_ts, p.mode
+                SELECT t.*, p.symbol, p.strategy_id, p.opened_ts, p.closed_ts, p.mode
                 FROM trades t
                 JOIN positions p ON p.id = t.position_id
                 ORDER BY p.closed_ts DESC, t.id DESC
@@ -149,8 +184,8 @@ class DashboardDataProvider:
             ).fetchall()
         return pd.DataFrame([dict(r) for r in rows]) if rows else pd.DataFrame()
 
-    def get_signal_performance(self) -> dict[str, Any]:
-        return self.report_gen.compute_metrics()
+    def get_signal_performance(self, *, strategy_id: str | None = None) -> dict[str, Any]:
+        return self.report_gen.compute_metrics(strategy_id=strategy_id)
 
     def get_notifications_df(self, *, unread_only: bool = False, limit: int = 100) -> pd.DataFrame:
         items = self.notif_service.list_notifications(unread_only=unread_only, limit=limit)
@@ -164,6 +199,10 @@ class DashboardDataProvider:
 
     def get_errors_df(self, limit: int = 100) -> pd.DataFrame:
         rows = self.base_repo.list_errors(limit=limit)
+        return pd.DataFrame(rows) if rows else pd.DataFrame()
+
+    def get_downtime_gaps_df(self, limit: int = 100) -> pd.DataFrame:
+        rows = self.base_repo.list_downtime_gaps(limit=limit)
         return pd.DataFrame(rows) if rows else pd.DataFrame()
 
     def read_recent_logs(self, lines: int = 100) -> str:
@@ -367,8 +406,25 @@ def build_signal_chart(df: pd.DataFrame, signal_row: dict[str, Any]) -> go.Figur
             col=1,
         )
 
+    don_hi = reason.get("donchian_high")
+    if don_hi:
+        fig.add_hline(
+            y=float(don_hi),
+            line_color="#a855f7",
+            line_dash="dashdot",
+            annotation_text="Donchian High",
+            row=1,
+            col=1,
+        )
+
+    strat_label = str(
+        signal_row.get("strategy_id")
+        or reason.get("strategy_id")
+        or reason.get("strategy")
+        or "three_phase"
+    )
     fig.update_layout(
-        title=f"{symbol} | Setup 3 Fase",
+        title=f"{symbol} | {strat_label}",
         height=540,
         xaxis_rangeslider_visible=False,
         template="plotly_dark",

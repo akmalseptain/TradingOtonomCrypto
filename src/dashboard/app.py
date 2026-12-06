@@ -115,7 +115,13 @@ def _render_overview(provider: DashboardDataProvider, tz_name: str) -> None:
     c5.metric("Posisi Terbuka", str(m["open_positions_count"]))
     c6.metric("Total Sinyal", str(m["total_signals"]))
     c7.metric("Notifikasi Belum Dibaca", str(m["unread_notifications"]))
-    c8.metric("Scan Terakhir", _fmt_ts(m["last_scan_ts"], tz_name))
+    c8.metric("Gap / Sleep Tercatat", str(m.get("downtime_gaps_count", 0)))
+
+    active_strats = m.get("strategies_active") or []
+    st.caption(
+        f"Strategi aktif: {', '.join(active_strats) if active_strats else '-'} | "
+        f"Scan terakhir: {_fmt_ts(m['last_scan_ts'], tz_name)}"
+    )
 
     eq_df = provider.get_equity_curve_df()
     if len(eq_df) == 0:
@@ -226,18 +232,41 @@ def _render_watchlist(provider: DashboardDataProvider, tz_name: str) -> None:
 
 def _render_signals(provider: DashboardDataProvider, tz_name: str) -> None:
     st.header("Daftar Sinyal & Grafik Setup")
-    sig_df = provider.get_signals_df()
+    strat_ids = provider.get_strategy_ids()
+    filter_opts = ["Semua Strategi", *strat_ids]
+    chosen = st.selectbox("Filter Strategi", filter_opts, key="signals_strategy_filter")
+    strat_filter = None if chosen == "Semua Strategi" else chosen
+
+    sig_df = provider.get_signals_df(strategy_id=strat_filter)
     if len(sig_df) == 0:
-        st.info("Belum ada sinyal tersimpan. Jalankan mode `signal` untuk mulai memantau setup.")
+        st.info("Belum ada sinyal tersimpan pada filter ini. Jalankan mode `signal` untuk mulai.")
         return
 
     display_df = sig_df.copy()
     display_df["waktu"] = display_df["ts"].apply(lambda t: _fmt_ts(t, tz_name))
-    cols = ["id", "waktu", "symbol", "entry", "stop", "tp1", "rr", "size", "status", "mode"]
+    cols = [
+        c
+        for c in (
+            "id",
+            "waktu",
+            "strategy_id",
+            "frozen_config_hash",
+            "symbol",
+            "entry",
+            "stop",
+            "tp1",
+            "rr",
+            "size",
+            "status",
+            "mode",
+        )
+        if c in display_df.columns
+    ]
     st.dataframe(display_df[cols], use_container_width=True, hide_index=True)
 
     options = [
-        f"#{row['id']} | {row['symbol']} | {_fmt_ts(row['ts'], tz_name)} ({row['status']})"
+        f"#{row['id']} | [{row.get('strategy_id', 'three_phase')}] {row['symbol']} | "
+        f"{_fmt_ts(row['ts'], tz_name)} ({row['status']})"
         for _, row in sig_df.iterrows()
     ]
     selected_idx = st.selectbox(
@@ -246,8 +275,11 @@ def _render_signals(provider: DashboardDataProvider, tz_name: str) -> None:
         format_func=lambda idx: options[idx],
     )
     selected_row = sig_df.iloc[selected_idx].to_dict()
+    sel_strat = str(selected_row.get("strategy_id") or "")
+    sel_hash = str(selected_row.get("frozen_config_hash") or "-")
+    st.caption(f"Strategi: `{sel_strat or 'three_phase'}` | Frozen Config Hash: `{sel_hash}`")
 
-    ohlcv = provider.get_signal_ohlcv(str(selected_row["symbol"]))
+    ohlcv = provider.get_signal_ohlcv(str(selected_row["symbol"]), strategy_id=sel_strat or None)
     fig = build_signal_chart(ohlcv, selected_row)
     st.plotly_chart(fig, use_container_width=True)
 
@@ -294,10 +326,15 @@ def _render_trades(provider: DashboardDataProvider, tz_name: str) -> None:
 
 def _render_performance(provider: DashboardDataProvider) -> None:
     st.header("Performa & Validasi Sinyal")
-    m = provider.get_signal_performance()
+    strat_ids = provider.get_strategy_ids()
+    filter_opts = ["Semua Strategi", *strat_ids]
+    chosen = st.selectbox("Filter Strategi", filter_opts, key="perf_strategy_filter")
+    strat_filter = None if chosen == "Semua Strategi" else chosen
+
+    m = provider.get_signal_performance(strategy_id=strat_filter)
 
     if m["total_signals"] == 0:
-        st.info("Belum ada sinyal untuk dievaluasi.")
+        st.info("Belum ada sinyal untuk dievaluasi pada filter ini.")
         return
 
     if m["sample_warning"]:
@@ -369,7 +406,23 @@ def _render_notifications(provider: DashboardDataProvider, tz_name: str) -> None
 
 
 def _render_logs(provider: DashboardDataProvider, tz_name: str) -> None:
-    st.header("Log Sistem & Daftar Error")
+    st.header("Log Sistem, Gap Sleep, & Daftar Error")
+
+    st.subheader("Riwayat Gap / Sleep Tidak Terpantau (downtime_gaps)")
+    gaps_df = provider.get_downtime_gaps_df()
+    if len(gaps_df) == 0:
+        st.info("Belum ada catatan gap/sleep laptop.")
+    else:
+        gaps_view = gaps_df.copy()
+        gaps_view["mulai"] = gaps_view["prev_ts"].apply(lambda t: _fmt_ts(t, tz_name))
+        gaps_view["terdeteksi"] = gaps_view["detected_ts"].apply(lambda t: _fmt_ts(t, tz_name))
+        gaps_view["durasi_menit"] = (gaps_view["gap_sec"] / 60.0).round(1)
+        st.dataframe(
+            gaps_view[["id", "mulai", "terdeteksi", "durasi_menit", "mode", "note"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
     err_df = provider.get_errors_df()
     st.subheader("Tabel Errors (SQLite)")
     if len(err_df) == 0:

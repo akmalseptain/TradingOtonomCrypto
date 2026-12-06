@@ -113,6 +113,27 @@ class SignalModeRunner:
                     exc,
                 )
 
+    def _process_control_commands(self) -> None:
+        """Apply STOP/RESUME commands queued via dashboard or CLI in signal mode."""
+        pending = self.base_repo.fetch_pending_commands()
+        stop_path = Path(self.config.paths.stop_file)
+        for cmd in pending:
+            cid = int(cmd["id"])
+            action = str(cmd["command"]).upper()
+            if action == "STOP":
+                stop_path.parent.mkdir(parents=True, exist_ok=True)
+                stop_path.write_text(f"STOPPED via command #{cid}\n", encoding="utf-8")
+                self.base_repo.set_state("status", "STOPPED")
+                self.base_repo.update_command_status(cid, "done")
+                self._logger.warning("Command STOP #%d diterapkan pada mode signal.", cid)
+            elif action == "RESUME":
+                if stop_path.exists():
+                    stop_path.unlink()
+                self.base_repo.set_state("status", "RUNNING")
+                self.base_repo.set_state("halt_reason", "")
+                self.base_repo.update_command_status(cid, "done")
+                self._logger.info("Command RESUME #%d diterapkan pada mode signal.", cid)
+
     def _is_stopped_or_halted(self) -> bool:
         if Path(self.config.paths.stop_file).exists():
             return True
@@ -295,6 +316,9 @@ class SignalModeRunner:
         errors: list[tuple[str, str]] = []
         skipped: dict[str, str] = {}
         generated: list[Signal] = []
+
+        self.base_repo.set_state("active_mode", self.config.mode.value)
+        self._process_control_commands()
 
         gap_detected_sec, prev_cycle_ts = self._detect_and_record_gap(
             cycle_ts, monotonic_jump_sec=monotonic_jump_sec
