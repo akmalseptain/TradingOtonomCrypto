@@ -123,7 +123,19 @@ def align_confirm_timeframe(
         out["confirm_is_red"] = False
         return out.drop(columns=["_orig_pos", "sig_close_ts"])
 
-    conf_sorted = confirm_df.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
+    conf_valid = confirm_df.dropna(subset=["timestamp"]).copy()
+    if len(conf_valid) == 0:
+        out = sig_work.sort_values("_orig_pos").reset_index(drop=True)
+        out["confirm_close"] = float("nan")
+        out["confirm_ema21"] = float("nan")
+        out["confirm_ema50"] = float("nan")
+        out["confirm_ret"] = float("nan")
+        out["confirm_volume"] = float("nan")
+        out["confirm_vol_avg20"] = float("nan")
+        out["confirm_is_red"] = False
+        return out.drop(columns=["_orig_pos", "sig_close_ts"])
+
+    conf_sorted = conf_valid.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
     conf_close = conf_sorted["close"].astype("float64")
     ret_period = max(1, int(rs_bars))
     conf_features = pd.DataFrame(
@@ -183,7 +195,8 @@ def align_regime_timeframe(
         }
     ).sort_values("sig_close_ts", kind="mergesort")
 
-    if regime_df is None or len(regime_df) == 0:
+    reg_valid = regime_df.dropna(subset=["timestamp"]).copy() if regime_df is not None else None
+    if reg_valid is None or len(reg_valid) == 0:
         out = sig_work.sort_values("_orig_pos").reset_index(drop=True)
         out["regime_close"] = float("nan")
         out["regime_ema21"] = float("nan")
@@ -192,7 +205,7 @@ def align_regime_timeframe(
         out["regime_ret"] = float("nan")
         return out.drop(columns=["_orig_pos", "sig_close_ts"])
 
-    reg_sorted = regime_df.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
+    reg_sorted = reg_valid.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
     reg_close = reg_sorted["close"].astype("float64")
     reg_e50 = ema(reg_close, 50)
     shift_n = max(1, int(slope_bars))

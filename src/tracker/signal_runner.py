@@ -101,11 +101,17 @@ class SignalModeRunner:
     ) -> pd.DataFrame:
         raw = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
         if not raw:
-            return pd.DataFrame(columns=list(OHLCV_COLUMNS))
+            cached = self.cache.load(self.config.exchange_id, symbol, timeframe)
+            return (
+                drop_unclosed_candle(cached, timeframe, now_ms)
+                if len(cached) > 0
+                else pd.DataFrame(columns=list(OHLCV_COLUMNS))
+            )
         df = pd.DataFrame(raw, columns=list(OHLCV_COLUMNS))
         closed = drop_unclosed_candle(df, timeframe, now_ms)
         if len(closed) > 0:
-            self.cache.merge_and_save(self.config.exchange_id, symbol, timeframe, closed)
+            merged = self.cache.merge_and_save(self.config.exchange_id, symbol, timeframe, closed)
+            return drop_unclosed_candle(merged, timeframe, now_ms)
         return closed
 
     def _advise_signal_note(

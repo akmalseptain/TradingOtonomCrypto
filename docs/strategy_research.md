@@ -32,11 +32,14 @@ Preset aman [config.trend_breakout.example.yaml](../config.trend_breakout.exampl
 
 ### A. Ringkasan Perbandingan Produksi CLI (Biaya Penuh `0.1% fee + 0.3% slippage = 0.8%` Bolak-Balik)
 
-| Universe Uji (OKX, 3 Tahun) | Pair | Trades | Win Rate | Return | CAGR | PF | Sharpe | Exp (R) | Max DD | Avg Buy & Hold |
+| Universe & Skala Risiko (OKX, 3 Tahun) | Pair | Trades | Win Rate | Return | CAGR | PF | Sharpe | Exp (R) | Max DD | Avg Buy & Hold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **12 Pair Inti (`core12`)** | 12 | 163 | 36.81% | **+112.50%** | +28.56% | **1.769** | **1.181** | **+0.573** | 25.21% | -18.13% |
-| **20 Pair Gabungan (12 inti + 8 tambahan)** | 20 | 194 | 35.05% | **+87.59%** (`+113.86%` limit) | +23.33% | **1.506** | **1.026** | **+0.405** | 23.49% | -13.53% |
-| *Sub-uji Blind 8 Pair Lama Saja (`BNB/AAVE/UNI/LTC/BCH/TRX/DOT/ATOM`)* | 8 | 120 | 30.00% | -14.96% (`+0.73%` pada `X20`) | -5.30% | 0.75 | -0.39 | -0.14 | 24.70% | -6.62% |
+| **BEKU `config.trend_breakout.example.yaml` (`risk 0.35%, max 3 pos, exp 20%`)** | **12** | **138** | **34.10%** | **+24.95%** | +7.71% | **1.83** | **1.01** | **+0.55** | **9.17%** | **-18.13%** |
+| Eksperimen Skala Agresif 12 Pair (`risk 1.0%, max 4 pos, exp 25%`) | 12 | 163 | 36.81% | +112.50% | +28.56% | 1.769 | 1.181 | +0.573 | 25.21% | -18.13% |
+| Eksperimen Skala Agresif 20 Pair (`risk 1.0%, max 4 pos, exp 25%`) | 20 | 194 | 35.05% | +87.59% (`+113.86%` limit) | +23.33% | 1.506 | 1.026 | +0.405 | 23.49% | -13.53% |
+| *Sub-uji Blind 8 Pair Lama Saja (`BNB/AAVE/UNI/LTC/BCH/TRX/DOT/ATOM`, `risk 1.0%`)* | 8 | 120 | 30.00% | -14.96% (`+0.73%` pada `X20`) | -5.30% | 0.75 | -0.39 | -0.14 | 24.70% | -6.62% |
+
+Catatan: Preset beku di [config.trend_breakout.example.yaml](../config.trend_breakout.example.yaml) dan [docs/frozen_params.yaml](frozen_params.yaml) menggunakan skala konservatif **`risk_per_trade_pct: 0.35`, `max_positions: 3`, `max_exposure_per_coin_pct: 20.0`** agar Max Drawdown 3 tahun (`9.17%`) mematuhi batas ketat `<= 10%` pada Master Prompt v3 Bagian 1.
 
 ### B. Rincian Validasi 12 Pair Inti (`reports/core12/backtest_pairs_trend_breakout_report.md`)
 - **Modal:** `1000.00 USDT -> 2124.95 USDT` (`Avg Win +26.64%` vs `Avg Loss -6.25%`; total biaya fee `86.98` + slippage `260.95` = `347.93 USDT` seluruhnya tertutup).

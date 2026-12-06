@@ -432,12 +432,35 @@ def load_config(
             f"strategy.tf_signal ({tf_signal}) harus lebih kecil dari tf_confirm ({tf_confirm})"
         )
 
-    regime_symbol = str(strategy_raw.get("regime_symbol", "") or "").strip().upper()
+    raw_regime_sym = strategy_raw.get("regime_symbol", "")
+    if raw_regime_sym is None:
+        raw_regime_sym = ""
+    if not isinstance(raw_regime_sym, str):
+        raise ConfigError("Field 'strategy.regime_symbol' harus berupa string (atau kosong)")
+    regime_symbol = raw_regime_sym.strip().upper()
+
     regime_tf = _as_non_empty_str(strategy_raw.get("regime_tf", "1d"), "strategy.regime_tf")
     try:
         parse_timeframe_seconds(regime_tf)
     except ValueError as exc:
         raise ConfigError(f"strategy.regime_tf tidak valid: {exc}") from exc
+
+    regime_slope_bars = _as_int(
+        strategy_raw.get("regime_slope_bars", 0), "strategy.regime_slope_bars", min_val=0
+    )
+    rs_lookback_bars = _as_int(
+        strategy_raw.get("rs_lookback_bars", 0), "strategy.rs_lookback_bars", min_val=0
+    )
+    if (regime_slope_bars > 0 or rs_lookback_bars > 0) and not regime_symbol:
+        raise ConfigError(
+            "strategy.regime_symbol wajib diisi jika "
+            "regime_slope_bars > 0 atau rs_lookback_bars > 0"
+        )
+    if rs_lookback_bars > 0 and tf_confirm != regime_tf:
+        raise ConfigError(
+            f"strategy.tf_confirm ({tf_confirm}) harus sama dengan strategy.regime_tf "
+            f"({regime_tf}) saat rs_lookback_bars > 0 agar perbandingan RS sebanding"
+        )
 
     pullback_min = _as_float(strategy_raw["pullback_min"], "strategy.pullback_min", gt=0.0, le=0.95)
     pullback_max = _as_float(strategy_raw["pullback_max"], "strategy.pullback_max", gt=0.0, le=0.99)
@@ -485,12 +508,8 @@ def load_config(
         sl_min_pct=sl_min_pct,
         regime_symbol=regime_symbol,
         regime_tf=regime_tf,
-        regime_slope_bars=_as_int(
-            strategy_raw.get("regime_slope_bars", 0), "strategy.regime_slope_bars", min_val=0
-        ),
-        rs_lookback_bars=_as_int(
-            strategy_raw.get("rs_lookback_bars", 0), "strategy.rs_lookback_bars", min_val=0
-        ),
+        regime_slope_bars=regime_slope_bars,
+        rs_lookback_bars=rs_lookback_bars,
     )
 
     exit_raw = _require_mapping(raw, "exit")

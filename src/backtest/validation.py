@@ -133,7 +133,6 @@ def run_sensitivity_analysis(
 
     if config.strategy.name == "trend_breakout":
         base_entry = config.strategy.entry_len
-        base_exit = config.exit.donchian_exit_len or 10
         scenarios.extend(
             [
                 (
@@ -150,20 +149,53 @@ def run_sensitivity_analysis(
                         strategy=replace(config.strategy, entry_len=max(6, int(base_entry * 1.2))),
                     ),
                 ),
-                (
-                    "donchian_exit_-20%",
-                    replace(
-                        config,
-                        exit=replace(config.exit, donchian_exit_len=max(2, int(base_exit * 0.8))),
+            ]
+        )
+        if config.exit.donchian_exit_len >= 2:
+            base_exit = config.exit.donchian_exit_len
+            scenarios.extend(
+                [
+                    (
+                        "donchian_exit_-20%",
+                        replace(
+                            config,
+                            exit=replace(
+                                config.exit, donchian_exit_len=max(2, int(base_exit * 0.8))
+                            ),
+                        ),
                     ),
-                ),
-                (
-                    "donchian_exit_+20%",
-                    replace(
-                        config,
-                        exit=replace(config.exit, donchian_exit_len=max(3, int(base_exit * 1.2))),
+                    (
+                        "donchian_exit_+20%",
+                        replace(
+                            config,
+                            exit=replace(
+                                config.exit, donchian_exit_len=max(3, int(base_exit * 1.2))
+                            ),
+                        ),
                     ),
-                ),
+                ]
+            )
+        else:
+            scenarios.extend(
+                [
+                    (
+                        "tp1_-20%",
+                        replace(
+                            config,
+                            exit=replace(config.exit, tp1_pct=max(0.5, config.exit.tp1_pct * 0.8)),
+                        ),
+                    ),
+                    (
+                        "tp1_+20%",
+                        replace(
+                            config,
+                            exit=replace(config.exit, tp1_pct=config.exit.tp1_pct * 1.2),
+                        ),
+                    ),
+                ]
+            )
+        scenarios.extend(
+            [
                 (
                     "atr_sl_mult_-20%",
                     replace(

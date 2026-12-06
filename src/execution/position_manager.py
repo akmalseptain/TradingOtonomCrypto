@@ -131,7 +131,8 @@ class PositionManager:
             ts=ref_now,
         )
 
-        since_ms = max(0, prev_hb - 25 * tf_sec) * 1000
+        lookback_bars = max(25, self.config.exit.donchian_exit_len + 5)
+        since_ms = max(0, prev_hb - lookback_bars * tf_sec) * 1000
         return self.update_open_positions(now_ts=ref_now, since_ms=since_ms, gap_sec=gap_sec)
 
     def _sync_exchange_if_supported(self, pos: Position, now_ts: int) -> bool:

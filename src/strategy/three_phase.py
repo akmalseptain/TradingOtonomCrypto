@@ -245,9 +245,9 @@ def evaluate_three_phase_at_index(
         return None, "skip:invalid_stop_geometry"
 
     sl_dist_pct = ((entry - stop) / entry) * 100.0
-    if scfg.sl_min_pct > 0 and sl_dist_pct < scfg.sl_min_pct:
+    if scfg.sl_min_pct > 0 and sl_dist_pct + 1e-9 < scfg.sl_min_pct:
         return None, "skip:sl_too_tight"
-    if sl_dist_pct > ecfg.sl_max_pct:
+    if sl_dist_pct - 1e-9 > ecfg.sl_max_pct:
         return None, "skip:sl_too_wide"
 
     tp1 = float(entry * (1.0 + ecfg.tp1_pct / 100.0))

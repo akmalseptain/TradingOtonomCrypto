@@ -241,9 +241,9 @@ class BacktestEngine:
                 if pend.stop <= 0 or pend.stop >= entry_fill:
                     continue
                 sl_dist_pct = ((entry_fill - pend.stop) / entry_fill) * 100.0
-                if scfg.sl_min_pct > 0 and sl_dist_pct < scfg.sl_min_pct:
+                if scfg.sl_min_pct > 0 and sl_dist_pct + 1e-9 < scfg.sl_min_pct:
                     continue
-                if sl_dist_pct > ecfg.sl_max_pct:
+                if sl_dist_pct - 1e-9 > ecfg.sl_max_pct:
                     continue
 
                 tp1_price = entry_fill * (1.0 + ecfg.tp1_pct / 100.0)
