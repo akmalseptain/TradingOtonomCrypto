@@ -1,0 +1,18 @@
+# Contoh unit systemd --user untuk dashboard Streamlit lokal (TIDAK diaktifkan otomatis).
+# Salin ke ~/.config/systemd/user/dashboard.service lalu sesuaikan WorkingDirectory.
+
+[Unit]
+Description=TradingOtonomCrypto Local Dashboard (127.0.0.1)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/TradingOtonomCrypto
+ExecStart=%h/TradingOtonomCrypto/.venv/bin/streamlit run src/dashboard/app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

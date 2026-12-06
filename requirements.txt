@@ -1,0 +1,11 @@
+ccxt==4.5.96
+pandas==3.1.2
+numpy==2.4.6
+PyYAML==6.0.4
+python-dotenv==1.2.4
+APScheduler==3.11.3
+streamlit==1.68.0
+plotly==7.2.0
+pyarrow==26.0.1
+pytest==9.2.0
+ruff==0.17.6

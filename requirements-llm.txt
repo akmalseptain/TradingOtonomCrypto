@@ -1,0 +1,4 @@
+# Optional dependencies for Tahap 11 (src/llm/) only.
+# Core bot runs cleanly without installing this file.
+pydantic==2.14.4
+httpx==0.29.0

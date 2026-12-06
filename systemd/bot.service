@@ -1,0 +1,22 @@
+# Contoh unit systemd --user (TIDAK diaktifkan otomatis).
+# Salin ke ~/.config/systemd/user/bot.service lalu sesuaikan %h/TradingOtonomCrypto bila perlu.
+# Aktifkan manual hanya jika diinginkan:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now bot.service
+
+[Unit]
+Description=TradingOtonomCrypto Swing/Intraday Bot (Mode Signal)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/TradingOtonomCrypto
+ExecStart=%h/TradingOtonomCrypto/run.sh signal
+Restart=on-failure
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
