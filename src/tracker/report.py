@@ -31,9 +31,9 @@ class SignalReportGenerator:
         self.clock: Clock = clock if clock is not None else SystemClock()
         self.repo = SignalRepository(db, clock=self.clock)
 
-    def compute_metrics(self) -> dict[str, Any]:
-        signals = self.repo.list_signals(limit=10_000)
-        outcomes = self.repo.list_all_outcomes()
+    def compute_metrics(self, *, strategy_id: str | None = None) -> dict[str, Any]:
+        signals = self.repo.list_signals(strategy_id=strategy_id, limit=10_000)
+        outcomes = self.repo.list_all_outcomes(strategy_id=strategy_id)
         total_signals = len(signals)
         roundtrip_cost_pct = 2.0 * (self.config.costs.fee_pct + self.config.costs.slippage_pct)
 

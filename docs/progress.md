@@ -19,3 +19,12 @@
   - `src/tracker/signal_runner.py`, `src/tracker/repository.py`, `src/notify/base.py`: isolasi active/cooldown per `strategy_id`, label `btc_regime`, notifikasi bertag `[strategy_id]`, deteksi & backfill gap/sleep laptop dengan fallback OKX/cache
   - `run.sh` (mendukung `--config`), `docs/fedora_setup.md` (panduan git clone private GitHub, `run.sh`, `systemd --user`)
   - `tests/test_portfolio_signal.py` (7 test komprehensif)
+
+## Langkah 3: Penyempurnaan Dashboard Per-Strategi, Gap Log, & Kontrol Mode Signal (Tanpa Ubah Strategi)
+- **Branch:** `feature/dashboard-signal-hardening`
+- **Status:** Dalam verifikasi & review independen
+- **Artefak:**
+  - `src/dashboard/queries.py` & `src/dashboard/app.py`: filter per `strategy_id` di halaman Sinyal & Performa Sinyal, tampilan `frozen_config_hash`, resolusi otomatis timeframe OHLCV (1h vs 4h), garis Donchian High pada grafik, tabel **Riwayat Gap / Sleep (`downtime_gaps`)** di halaman Log & Error, tetap nol API key & nol impor `src.llm`
+  - `src/tracker/report.py`: dukungan filter opsional `strategy_id` pada `compute_metrics`
+  - `src/tracker/signal_runner.py`: pemrosesan antrean perintah dashboard `STOP`/`RESUME` dan sinkronisasi `active_mode` saat restart
+  - `tests/test_dashboard.py`: uji isolasi per strategi, resolusi timeframe, `downtime_gaps`, batas nol secret/LLM, dan perintah `STOP`/`RESUME` mode signal
