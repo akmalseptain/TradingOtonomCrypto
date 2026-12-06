@@ -21,7 +21,7 @@ from src.notify.service import NotificationService
 from src.risk.manager import RiskManager
 from src.storage.database import Database
 from src.storage.repository import BaseRepository
-from src.strategy.indicators import rolling_volume_mean_prior
+from src.strategy.indicators import donchian_low_prior, rolling_volume_mean_prior
 
 
 @dataclass(frozen=True)
@@ -131,7 +131,8 @@ class PositionManager:
             ts=ref_now,
         )
 
-        since_ms = max(0, prev_hb - 25 * tf_sec) * 1000
+        lookback_bars = max(25, self.config.exit.donchian_exit_len + 5)
+        since_ms = max(0, prev_hb - lookback_bars * tf_sec) * 1000
         return self.update_open_positions(now_ts=ref_now, since_ms=since_ms, gap_sec=gap_sec)
 
     def _sync_exchange_if_supported(self, pos: Position, now_ts: int) -> bool:
@@ -196,6 +197,11 @@ class PositionManager:
 
                 mark_prices[pos.symbol] = float(closed_df["close"].iloc[-1])
                 vol_avg = rolling_volume_mean_prior(closed_df["volume"], 20).to_numpy()
+                don_low = (
+                    donchian_low_prior(closed_df["low"], ecfg.donchian_exit_len).to_numpy()
+                    if ecfg.donchian_exit_len >= 2
+                    else None
+                )
                 last_eval_close_ms = int(
                     pos.trailing_state.get("last_eval_close_ms", pos.opened_ts * 1000)
                 )
@@ -251,6 +257,38 @@ class PositionManager:
                         )
                         closed_count += 1
                         break
+
+                    if don_low is not None:
+                        dl_val = float(don_low[i])
+                        if math.isfinite(dl_val) and close_p < dl_val:
+                            res = self.broker.close_full(
+                                pos, close_p, "donchian_exit", ts=bar_close_sec
+                            )
+                            mark_prices[pos.symbol] = close_p
+                            equity = self.broker.get_equity(mark_prices)
+                            if self.risk_manager.record_trade_outcome(
+                                "donchian_exit",
+                                res.pnl_net,
+                                equity,
+                                self.broker.mode_name,
+                                now_ts=bar_close_sec,
+                            ):
+                                halted = True
+                            ntype = (
+                                NotificationType.TP_FINAL
+                                if res.pnl_net >= 0
+                                else NotificationType.SL
+                            )
+                            self.notifier.notify(
+                                ntype,
+                                f"DONCHIAN EXIT {pos.symbol}",
+                                f"{pos.symbol} keluar @ {res.fill_price:.6g} (donchian_exit), "
+                                f"PnL={res.pnl_net:+.2f} USDT",
+                                ts=bar_close_sec,
+                            )
+                            closed_count += 1
+                            break
+                        continue
 
                     # Priority 2: Partial TP1 + move stop to breakeven (+ roundtrip cost).
                     if not st.get("tp1_hit") and high_p >= pos.tp1:

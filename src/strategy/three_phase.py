@@ -16,6 +16,9 @@ from src.core.models import Signal, SignalStatus, TrendFilter
 from src.strategy.base import Strategy, StrategyContext
 from src.strategy.indicators import (
     align_confirm_timeframe,
+    align_regime_timeframe,
+    atr,
+    donchian_low_prior,
     ema,
     rolling_volume_mean_prior,
     vwap_intraday,
@@ -41,18 +44,27 @@ class PrecomputedThreePhaseData:
     confirm_is_red: np.ndarray
     tf_signal_ms: int
     bars_24h: int
+    atr14: np.ndarray
+    donchian_low: np.ndarray
+    regime_close: np.ndarray
+    regime_ema50: np.ndarray
 
 
 def precompute_three_phase_data(
     signal_df: pd.DataFrame,
     confirm_df: pd.DataFrame,
     config: BotConfig,
+    *,
+    regime_df: pd.DataFrame | None = None,
 ) -> PrecomputedThreePhaseData:
     """Compute causal indicators and higher-timeframe alignment once per symbol."""
     scfg = config.strategy
+    ecfg = config.exit
     work = signal_df.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
     aligned = align_confirm_timeframe(work, confirm_df, scfg.tf_signal, scfg.tf_confirm)
+    aligned_reg = align_regime_timeframe(work, regime_df, scfg.tf_signal, scfg.regime_tf)
 
+    exit_win = ecfg.donchian_exit_len if ecfg.donchian_exit_len >= 2 else 10
     tf_sig_sec = parse_timeframe_seconds(scfg.tf_signal)
     return PrecomputedThreePhaseData(
         timestamps=work["timestamp"].to_numpy(dtype=np.int64),
@@ -70,6 +82,10 @@ def precompute_three_phase_data(
         confirm_is_red=aligned["confirm_is_red"].to_numpy(dtype=bool),
         tf_signal_ms=tf_sig_sec * 1000,
         bars_24h=max(1, 86_400 // tf_sig_sec),
+        atr14=atr(work, 14).to_numpy(dtype=np.float64),
+        donchian_low=donchian_low_prior(work["low"], exit_win).to_numpy(dtype=np.float64),
+        regime_close=aligned_reg["regime_close"].to_numpy(dtype=np.float64),
+        regime_ema50=aligned_reg["regime_ema50"].to_numpy(dtype=np.float64),
     )
 
 
@@ -197,6 +213,12 @@ def evaluate_three_phase_at_index(
     if not math.isfinite(confirm_ema21) or closes[t] <= confirm_ema21:
         return None, "confirm_below_ema21"
 
+    if scfg.regime_symbol:
+        reg_c = float(data.regime_close[t])
+        reg_e50 = float(data.regime_ema50[t])
+        if not (math.isfinite(reg_c) and math.isfinite(reg_e50)) or reg_c <= reg_e50:
+            return None, "regime_bearish"
+
     if (
         confirm_is_red
         and math.isfinite(confirm_vol_avg20)
@@ -212,18 +234,27 @@ def evaluate_three_phase_at_index(
         else ref_close
     )
     stop = float(low_pullback * (1.0 - sl_buffer_pct))
+    if scfg.sl_min_pct > 0:
+        atr_val = float(data.atr14[t])
+        min_dist = entry * (scfg.sl_min_pct / 100.0)
+        if math.isfinite(atr_val) and atr_val > 0:
+            min_dist = max(min_dist, scfg.atr_sl_mult * atr_val)
+        stop = min(stop, entry - min_dist)
+
     if stop <= 0 or stop >= entry:
         return None, "skip:invalid_stop_geometry"
 
     sl_dist_pct = ((entry - stop) / entry) * 100.0
-    if sl_dist_pct > ecfg.sl_max_pct:
+    if scfg.sl_min_pct > 0 and sl_dist_pct + 1e-9 < scfg.sl_min_pct:
+        return None, "skip:sl_too_tight"
+    if sl_dist_pct - 1e-9 > ecfg.sl_max_pct:
         return None, "skip:sl_too_wide"
 
     tp1 = float(entry * (1.0 + ecfg.tp1_pct / 100.0))
     risk_per_unit = entry - stop
     reward_per_unit = tp1 - entry
     rr = reward_per_unit / risk_per_unit if risk_per_unit > 0 else 0.0
-    if rr < 1.5:
+    if ecfg.donchian_exit_len == 0 and rr < 1.5:
         return None, "skip:rr_below_min"
 
     risk_budget = max(0.0, context.equity) * (rcfg.risk_per_trade_pct / 100.0)
@@ -308,7 +339,9 @@ class ThreePhasePullbackStrategy(Strategy):
         if context.confirm_df is None or len(context.confirm_df) < 22:
             return None, "missing_confirm_tf"
 
-        precomputed = precompute_three_phase_data(df, context.confirm_df, self.config)
+        precomputed = precompute_three_phase_data(
+            df, context.confirm_df, self.config, regime_df=context.regime_df
+        )
         return evaluate_three_phase_at_index(
             precomputed,
             len(precomputed.timestamps) - 1,

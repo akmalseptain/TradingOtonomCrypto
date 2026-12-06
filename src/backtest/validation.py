@@ -25,6 +25,7 @@ def run_is_oos_split(
     config: BotConfig,
     *,
     is_ratio: float = 0.70,
+    regime_df: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Run 70% in-sample / 30% out-of-sample split and flag potential overfitting."""
     min_ts, max_ts = _global_time_bounds(ohlcv_15m)
@@ -33,8 +34,12 @@ def run_is_oos_split(
 
     split_ts = int(min_ts + (max_ts - min_ts) * is_ratio)
     engine = BacktestEngine(config)
-    is_res = engine.run_pairs(ohlcv_15m, ohlcv_1h, start_ts=min_ts, end_ts=split_ts)
-    oos_res = engine.run_pairs(ohlcv_15m, ohlcv_1h, start_ts=split_ts + 1, end_ts=max_ts)
+    is_res = engine.run_pairs(
+        ohlcv_15m, ohlcv_1h, start_ts=min_ts, end_ts=split_ts, regime_df=regime_df
+    )
+    oos_res = engine.run_pairs(
+        ohlcv_15m, ohlcv_1h, start_ts=split_ts + 1, end_ts=max_ts, regime_df=regime_df
+    )
 
     is_exp = float(is_res.metrics.get("expectancy_r", 0.0))
     oos_exp = float(oos_res.metrics.get("expectancy_r", 0.0))
@@ -62,6 +67,7 @@ def run_walk_forward(
     *,
     n_folds: int = 4,
     train_ratio: float = 0.70,
+    regime_df: pd.DataFrame | None = None,
 ) -> list[dict[str, Any]]:
     """Run rolling chronological walk-forward evaluation across n_folds windows."""
     min_ts, max_ts = _global_time_bounds(ohlcv_15m)
@@ -77,8 +83,12 @@ def run_walk_forward(
         w_start = int(min_ts + fold_idx * fold_span)
         w_end = int(min_ts + (fold_idx + 1) * fold_span) if fold_idx + 1 < n_folds else max_ts
         w_split = int(w_start + (w_end - w_start) * train_ratio)
-        train_res = engine.run_pairs(ohlcv_15m, ohlcv_1h, start_ts=w_start, end_ts=w_split)
-        test_res = engine.run_pairs(ohlcv_15m, ohlcv_1h, start_ts=w_split + 1, end_ts=w_end)
+        train_res = engine.run_pairs(
+            ohlcv_15m, ohlcv_1h, start_ts=w_start, end_ts=w_split, regime_df=regime_df
+        )
+        test_res = engine.run_pairs(
+            ohlcv_15m, ohlcv_1h, start_ts=w_split + 1, end_ts=w_end, regime_df=regime_df
+        )
         folds.append(
             {
                 "fold": fold_idx + 1,
@@ -102,6 +112,8 @@ def run_sensitivity_analysis(
     ohlcv_15m: dict[str, pd.DataFrame],
     ohlcv_1h: dict[str, pd.DataFrame],
     config: BotConfig,
+    *,
+    regime_df: pd.DataFrame | None = None,
 ) -> list[dict[str, Any]]:
     """Test robustness under +50% transaction costs and +/-20% key parameters."""
     scenarios: list[tuple[str, BotConfig]] = [
@@ -117,77 +129,172 @@ def run_sensitivity_analysis(
                 ),
             ),
         ),
-        (
-            "pump_vol_x_-20%",
-            replace(
-                config,
-                strategy=replace(
-                    config.strategy, pump_vol_x=max(1.1, config.strategy.pump_vol_x * 0.8)
-                ),
-            ),
-        ),
-        (
-            "pump_vol_x_+20%",
-            replace(
-                config,
-                strategy=replace(config.strategy, pump_vol_x=config.strategy.pump_vol_x * 1.2),
-            ),
-        ),
-        (
-            "pullback_-20%",
-            replace(
-                config,
-                strategy=replace(
-                    config.strategy,
-                    pullback_min=max(0.05, config.strategy.pullback_min * 0.8),
-                    pullback_max=min(0.95, config.strategy.pullback_max * 0.8),
-                ),
-            ),
-        ),
-        (
-            "pullback_+20%",
-            replace(
-                config,
-                strategy=replace(
-                    config.strategy,
-                    pullback_min=min(0.90, config.strategy.pullback_min * 1.2),
-                    pullback_max=min(0.98, config.strategy.pullback_max * 1.2),
-                ),
-            ),
-        ),
-        (
-            "tp1_-20%",
-            replace(
-                config,
-                exit=replace(config.exit, tp1_pct=max(0.5, config.exit.tp1_pct * 0.8)),
-            ),
-        ),
-        (
-            "tp1_+20%",
-            replace(
-                config,
-                exit=replace(config.exit, tp1_pct=config.exit.tp1_pct * 1.2),
-            ),
-        ),
-        (
-            "trailing_-20%",
-            replace(
-                config,
-                exit=replace(config.exit, trailing_pct=max(0.5, config.exit.trailing_pct * 0.8)),
-            ),
-        ),
-        (
-            "trailing_+20%",
-            replace(
-                config,
-                exit=replace(config.exit, trailing_pct=config.exit.trailing_pct * 1.2),
-            ),
-        ),
     ]
+
+    if config.strategy.name == "trend_breakout":
+        base_entry = config.strategy.entry_len
+        scenarios.extend(
+            [
+                (
+                    "entry_len_-20%",
+                    replace(
+                        config,
+                        strategy=replace(config.strategy, entry_len=max(5, int(base_entry * 0.8))),
+                    ),
+                ),
+                (
+                    "entry_len_+20%",
+                    replace(
+                        config,
+                        strategy=replace(config.strategy, entry_len=max(6, int(base_entry * 1.2))),
+                    ),
+                ),
+            ]
+        )
+        if config.exit.donchian_exit_len >= 2:
+            base_exit = config.exit.donchian_exit_len
+            scenarios.extend(
+                [
+                    (
+                        "donchian_exit_-20%",
+                        replace(
+                            config,
+                            exit=replace(
+                                config.exit, donchian_exit_len=max(2, int(base_exit * 0.8))
+                            ),
+                        ),
+                    ),
+                    (
+                        "donchian_exit_+20%",
+                        replace(
+                            config,
+                            exit=replace(
+                                config.exit, donchian_exit_len=max(3, int(base_exit * 1.2))
+                            ),
+                        ),
+                    ),
+                ]
+            )
+        else:
+            scenarios.extend(
+                [
+                    (
+                        "tp1_-20%",
+                        replace(
+                            config,
+                            exit=replace(config.exit, tp1_pct=max(0.5, config.exit.tp1_pct * 0.8)),
+                        ),
+                    ),
+                    (
+                        "tp1_+20%",
+                        replace(
+                            config,
+                            exit=replace(config.exit, tp1_pct=config.exit.tp1_pct * 1.2),
+                        ),
+                    ),
+                ]
+            )
+        scenarios.extend(
+            [
+                (
+                    "atr_sl_mult_-20%",
+                    replace(
+                        config,
+                        strategy=replace(
+                            config.strategy, atr_sl_mult=max(0.5, config.strategy.atr_sl_mult * 0.8)
+                        ),
+                    ),
+                ),
+                (
+                    "atr_sl_mult_+20%",
+                    replace(
+                        config,
+                        strategy=replace(
+                            config.strategy, atr_sl_mult=config.strategy.atr_sl_mult * 1.2
+                        ),
+                    ),
+                ),
+            ]
+        )
+    else:
+        scenarios.extend(
+            [
+                (
+                    "pump_vol_x_-20%",
+                    replace(
+                        config,
+                        strategy=replace(
+                            config.strategy, pump_vol_x=max(1.1, config.strategy.pump_vol_x * 0.8)
+                        ),
+                    ),
+                ),
+                (
+                    "pump_vol_x_+20%",
+                    replace(
+                        config,
+                        strategy=replace(
+                            config.strategy, pump_vol_x=config.strategy.pump_vol_x * 1.2
+                        ),
+                    ),
+                ),
+                (
+                    "pullback_-20%",
+                    replace(
+                        config,
+                        strategy=replace(
+                            config.strategy,
+                            pullback_min=max(0.05, config.strategy.pullback_min * 0.8),
+                            pullback_max=min(0.95, config.strategy.pullback_max * 0.8),
+                        ),
+                    ),
+                ),
+                (
+                    "pullback_+20%",
+                    replace(
+                        config,
+                        strategy=replace(
+                            config.strategy,
+                            pullback_min=min(0.90, config.strategy.pullback_min * 1.2),
+                            pullback_max=min(0.98, config.strategy.pullback_max * 1.2),
+                        ),
+                    ),
+                ),
+                (
+                    "tp1_-20%",
+                    replace(
+                        config,
+                        exit=replace(config.exit, tp1_pct=max(0.5, config.exit.tp1_pct * 0.8)),
+                    ),
+                ),
+                (
+                    "tp1_+20%",
+                    replace(
+                        config,
+                        exit=replace(config.exit, tp1_pct=config.exit.tp1_pct * 1.2),
+                    ),
+                ),
+                (
+                    "trailing_-20%",
+                    replace(
+                        config,
+                        exit=replace(
+                            config.exit, trailing_pct=max(0.5, config.exit.trailing_pct * 0.8)
+                        ),
+                    ),
+                ),
+                (
+                    "trailing_+20%",
+                    replace(
+                        config,
+                        exit=replace(config.exit, trailing_pct=config.exit.trailing_pct * 1.2),
+                    ),
+                ),
+            ]
+        )
 
     rows: list[dict[str, Any]] = []
     for name, cfg_variant in scenarios:
-        res = BacktestEngine(cfg_variant).run_pairs(ohlcv_15m, ohlcv_1h)
+        res = BacktestEngine(cfg_variant).run_pairs(ohlcv_15m, ohlcv_1h, regime_df=regime_df)
         m = res.metrics
         rows.append(
             {
