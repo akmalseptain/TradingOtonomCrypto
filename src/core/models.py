@@ -115,8 +115,20 @@ class Signal:
     status: SignalStatus = SignalStatus.NEW
     mode: Mode = Mode.SIGNAL
     id: int | None = None
-    strategy_id: str = "three_phase"
+    strategy_id: str = ""
     frozen_config_hash: str = ""
+
+
+def resolve_signal_strategy_id(signal: Signal) -> str:
+    """Resolve effective strategy_id from explicit field, reason metadata, or legacy default."""
+    if isinstance(signal.strategy_id, str) and signal.strategy_id.strip():
+        return signal.strategy_id.strip()
+    reason = signal.reason or {}
+    for key in ("strategy_id", "strategy", "source"):
+        val = reason.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return "three_phase"
 
 
 @dataclass

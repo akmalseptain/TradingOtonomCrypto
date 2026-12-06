@@ -119,17 +119,26 @@ class SignalModeRunner:
         status = self.base_repo.get_state("status", "RUNNING")
         return status in {"STOPPED", "HALTED"}
 
-    def _detect_and_record_gap(self, cycle_ts: int) -> tuple[int | None, int | None]:
-        """Detect laptop sleep / restart downtime gaps and persist audit record."""
+    def _detect_and_record_gap(
+        self,
+        cycle_ts: int,
+        *,
+        monotonic_jump_sec: float | None = None,
+    ) -> tuple[int | None, int | None]:
+        """Detect real positive downtime/sleep gaps and persist a single audit record."""
         prev_raw = self.base_repo.get_state("last_signal_cycle_ts")
-        if prev_raw is None:
-            return None, None
-        prev_ts = int(float(prev_raw))
-        gap_sec = max(0, cycle_ts - prev_ts)
+        wall_gap = max(0, cycle_ts - int(float(prev_raw))) if prev_raw is not None else 0
+        mono_gap = (
+            int(monotonic_jump_sec)
+            if monotonic_jump_sec is not None and monotonic_jump_sec > 0
+            else 0
+        )
+        gap_sec = max(wall_gap, mono_gap)
         threshold = max(3 * self.config.scanner.interval_min * 60, 900)
         if gap_sec <= threshold:
             return None, None
 
+        prev_ts = int(float(prev_raw)) if prev_raw is not None else max(0, cycle_ts - gap_sec)
         gap_info = {"from_ts": prev_ts, "to_ts": cycle_ts, "gap_sec": gap_sec}
         self.base_repo.set_state("last_unmonitored_gap", json.dumps(gap_info, ensure_ascii=True))
         self.base_repo.record_downtime_gap(
@@ -178,28 +187,39 @@ class SignalModeRunner:
                 if not batch:
                     break
                 collected.extend(batch)
-                last_ts = int(batch[-1][0])
+                last_ts = max(int(r[0]) for r in batch)
                 next_ts = last_ts + tf_ms
                 if next_ts <= cursor_ms or last_ts + tf_ms > now_ms:
                     break
                 cursor_ms = next_ts
+
+            latest_closed_ts = max(
+                (int(r[0]) for r in collected if int(r[0]) + tf_ms <= now_ms),
+                default=0,
+            )
+            # Fallback to latest bars if exchange returned [] for a newer listing or 50-batch cap.
+            if not collected or latest_closed_ts + 2 * tf_ms < now_ms:
+                latest_raw = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
+                collected.extend(latest_raw)
         else:
             raw = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
             collected.extend(raw)
 
-        if not collected:
-            cached = self.cache.load(self.config.exchange_id, symbol, timeframe)
-            return (
-                drop_unclosed_candle(cached, timeframe, now_ms)
-                if len(cached) > 0
-                else pd.DataFrame(columns=list(OHLCV_COLUMNS))
-            )
-        df = pd.DataFrame(collected, columns=list(OHLCV_COLUMNS))
-        closed = drop_unclosed_candle(df, timeframe, now_ms)
-        if len(closed) > 0:
-            merged = self.cache.merge_and_save(self.config.exchange_id, symbol, timeframe, closed)
-            return drop_unclosed_candle(merged, timeframe, now_ms)
-        return closed
+        if collected:
+            df = pd.DataFrame(collected, columns=list(OHLCV_COLUMNS))
+            closed = drop_unclosed_candle(df, timeframe, now_ms)
+            if len(closed) > 0:
+                merged = self.cache.merge_and_save(
+                    self.config.exchange_id, symbol, timeframe, closed
+                )
+                return drop_unclosed_candle(merged, timeframe, now_ms)
+
+        cached = self.cache.load(self.config.exchange_id, symbol, timeframe)
+        return (
+            drop_unclosed_candle(cached, timeframe, now_ms)
+            if len(cached) > 0
+            else pd.DataFrame(columns=list(OHLCV_COLUMNS))
+        )
 
     def _advise_signal_note(
         self,
@@ -269,14 +289,16 @@ class SignalModeRunner:
         )
         return [(default_slot, self.config, self.strategy, False)]
 
-    def run_once(self) -> SignalCycleResult:
+    def run_once(self, *, monotonic_jump_sec: float | None = None) -> SignalCycleResult:
         cycle_ts = int(self.clock.now_ts())
         now_ms = cycle_ts * 1000
         errors: list[tuple[str, str]] = []
         skipped: dict[str, str] = {}
         generated: list[Signal] = []
 
-        gap_detected_sec, prev_cycle_ts = self._detect_and_record_gap(cycle_ts)
+        gap_detected_sec, prev_cycle_ts = self._detect_and_record_gap(
+            cycle_ts, monotonic_jump_sec=monotonic_jump_sec
+        )
 
         if self._is_stopped_or_halted():
             resolved = self.outcome_tracker.update_pending_outcomes()

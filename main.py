@@ -344,19 +344,15 @@ def _handle_signal(
             curr_wall = runner.clock.now_ts()
             curr_mono = runner.clock.monotonic()
             jump = detect_clock_jump(state["prev_wall"], state["prev_mono"], curr_wall, curr_mono)
+            mono_jump: float | None = None
             if jump is not None:
                 logger.warning("Terdeteksi lompatan jam/sleep sebesar %.1f detik.", jump)
-                repo.record_downtime_gap(
-                    detected_ts=int(curr_wall),
-                    prev_ts=int(state["prev_wall"]),
-                    gap_sec=int(abs(jump)),
-                    mode=config.mode.value,
-                    note="Lompatan jam/sleep terdeteksi oleh monotonic clock (signal loop)",
-                )
+                if jump > 0:
+                    mono_jump = jump
             state["prev_wall"] = curr_wall
             state["prev_mono"] = curr_mono
 
-            res = runner.run_once()
+            res = runner.run_once(monotonic_jump_sec=mono_jump)
             logger.info(
                 "Siklus signal: watchlist=%d sinyal_baru=%d outcomes=%d gap=%s",
                 res.watchlist_size,

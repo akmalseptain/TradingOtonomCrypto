@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from src.core.models import NotificationType, Signal
+from src.core.models import NotificationType, Signal, resolve_signal_strategy_id
 
 _CRITICAL_TYPES = frozenset(
     {
@@ -61,7 +61,7 @@ def format_signal_notification(signal: Signal, tz_name: str) -> tuple[str, str]:
         parts.append(f"skor {scanner_score:.2f}")
     reason_summary = ", ".join(parts) if parts else "setup strategi terkonfirmasi"
 
-    strat_label = signal.strategy_id or str(reason.get("strategy") or "three_phase")
+    strat_label = resolve_signal_strategy_id(signal)
     title = f"SINYAL [{strat_label}]: {signal.symbol}"
     body = (
         f"Strategi: {strat_label} | Pair: {signal.symbol} | Waktu: {time_str}\n"

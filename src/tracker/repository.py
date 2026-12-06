@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from src.core.clock import Clock, SystemClock
-from src.core.models import FirstTouch, Signal, SignalStatus
+from src.core.models import FirstTouch, Signal, SignalStatus, resolve_signal_strategy_id
 from src.storage.database import Database
 
 
@@ -20,11 +20,7 @@ class SignalRepository:
     def save_signal(self, signal: Signal) -> tuple[int, bool]:
         """Insert signal idempotently by fingerprint; returns (signal_id, inserted_new)."""
         reason_str = json.dumps(signal.reason or {}, ensure_ascii=True, sort_keys=True)
-        strat_id = (
-            signal.strategy_id.strip()
-            if isinstance(signal.strategy_id, str) and signal.strategy_id.strip()
-            else str((signal.reason or {}).get("strategy") or "three_phase")
-        )
+        strat_id = resolve_signal_strategy_id(signal)
         frozen_hash = str(signal.frozen_config_hash or "")
         with self.db.transaction() as conn:
             cursor = conn.execute(

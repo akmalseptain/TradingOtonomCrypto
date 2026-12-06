@@ -394,3 +394,189 @@ def test_sqlite_migration_v2_to_v3_preserves_existing_signals(tmp_path: Path) ->
     assert sigs[0]["strategy_id"] == "three_phase"
     assert sigs[0]["frozen_config_hash"] == ""
     assert [m[0] for m in BaseRepository(db).get_applied_migrations()] == [1, 2, 3]
+
+
+def test_strategy_id_resolution_for_trend_breakout_and_llm_signals_directly(tmp_path: Path) -> None:
+    """Signals saved/formatted outside SignalModeRunner must infer strategy_id from reason."""
+    from src.core.models import Signal
+    from src.notify.base import format_signal_notification
+
+    db = Database(tmp_path / "bot.db")
+    db.init_db()
+    repo = SignalRepository(db)
+
+    sig_tb = Signal(
+        fingerprint="fp-direct-tb",
+        ts=1_750_000_000,
+        symbol="SOL/USDT",
+        ref_close=120.0,
+        entry=120.0,
+        stop=110.0,
+        tp1=135.0,
+        trailing_pct=5.0,
+        rr=1.5,
+        suggested_size=0.5,
+        reason={"strategy": "trend_breakout", "donchian_high": 118.0},
+    )
+    sid_tb, inserted = repo.save_signal(sig_tb)
+    assert inserted is True
+    row_tb = repo.get_signal(sid_tb)
+    assert row_tb is not None and row_tb["strategy_id"] == "trend_breakout"
+    title_tb, body_tb = format_signal_notification(sig_tb, "Asia/Jakarta")
+    assert "[trend_breakout]" in title_tb
+    assert "Strategi: trend_breakout" in body_tb
+
+    sig_llm = Signal(
+        fingerprint="fp-direct-llm",
+        ts=1_750_000_001,
+        symbol="ETH/USDT",
+        ref_close=3000.0,
+        entry=3000.0,
+        stop=2900.0,
+        tp1=3200.0,
+        trailing_pct=3.0,
+        rr=2.0,
+        suggested_size=0.05,
+        reason={"source": "llm_strategy"},
+    )
+    sid_llm, _ = repo.save_signal(sig_llm)
+    row_llm = repo.get_signal(sid_llm)
+    assert row_llm is not None and row_llm["strategy_id"] == "llm_strategy"
+
+    sig_legacy = Signal(
+        fingerprint="fp-direct-legacy",
+        ts=1_750_000_002,
+        symbol="BTC/USDT",
+        ref_close=60000.0,
+        entry=60000.0,
+        stop=58000.0,
+        tp1=64000.0,
+        trailing_pct=3.0,
+        rr=2.0,
+        suggested_size=0.01,
+        reason={},
+    )
+    sid_leg, _ = repo.save_signal(sig_legacy)
+    row_leg = repo.get_signal(sid_leg)
+    assert row_leg is not None and row_leg["strategy_id"] == "three_phase"
+
+
+def test_fetch_closed_df_long_downtime_pagination_okx_and_unclosed_fallbacks(
+    tmp_path: Path,
+) -> None:
+    """Test multi-batch downtime pagination, OKX empty-since fallback, and cache fallback."""
+    cfg = load_config(_write_cfg(tmp_path, _load_portfolio_raw()), env_path=None)
+    db = Database(cfg.paths.db_path)
+    db.init_db()
+    cache = OHLCVCache(cfg.paths.data_dir)
+
+    step_1h = 3_600_000
+    base_ms = 1_750_000_800_000  # aligned to hour
+    # 300 hourly bars (covers a 250h downtime > limit=200)
+    all_bars = [
+        [float(base_ms + i * step_1h), 100.0, 102.0, 99.0, 101.0, 500.0] for i in range(300)
+    ]
+    now_ms = int(all_bars[-1][0]) + step_1h
+    prev_ts = int(all_bars[30][0]) // 1000  # 270h gap (> 200h limit)
+
+    # Case A: multi-batch pagination (returns 100 bars per since= page)
+    class _PaginatedEx:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int | None, int | None]] = []
+
+        def fetch_ohlcv(self, symbol, timeframe="1h", since=None, limit=None):
+            self.calls.append((since, limit))
+            if since is None:
+                return all_bars[-int(limit or 200) :]
+            page = [r for r in all_bars if int(r[0]) >= since]
+            return page[:100]
+
+    clock = FixedClock(datetime.fromtimestamp(now_ms / 1000.0, tz=UTC))
+    fake_a = _PaginatedEx()
+    runner_a = SignalModeRunner(
+        cfg,
+        ExchangeClient("okx", ccxt_exchange=fake_a, clock=clock),
+        db,
+        cache,
+        notifier=NotificationService(db, cfg, notifiers=[], clock=clock),
+        clock=clock,
+    )
+    df_a = runner_a._fetch_closed_df("SOL/USDT", "1h", 200, now_ms, backfill_from_ts=prev_ts)
+    assert len(df_a) == 300
+    assert len([c for c in fake_a.calls if c[0] is not None]) >= 3
+
+    # Case B: OKX newly-listed coin returns [] for old since=, must fall back to latest limit bars
+    class _NewListingOkxEx:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int | None, int | None]] = []
+
+        def fetch_ohlcv(self, symbol, timeframe="1h", since=None, limit=None):
+            self.calls.append((since, limit))
+            if since is not None:
+                return []
+            return all_bars[-50:]
+
+    fake_b = _NewListingOkxEx()
+    runner_b = SignalModeRunner(
+        cfg,
+        ExchangeClient("okx", ccxt_exchange=fake_b, clock=clock),
+        db,
+        cache,
+        notifier=NotificationService(db, cfg, notifiers=[], clock=clock),
+        clock=clock,
+    )
+    df_b = runner_b._fetch_closed_df("NEW/USDT", "1h", 200, now_ms, backfill_from_ts=prev_ts)
+    assert len(df_b) == 50
+    assert fake_b.calls[0][0] is not None and fake_b.calls[-1][0] is None
+
+    # Case C: exchange returns ONLY an unclosed candle -> must fall back to cached closed bars
+    class _OnlyUnclosedEx:
+        def fetch_ohlcv(self, symbol, timeframe="1h", since=None, limit=None):
+            # Candle opens at now_ms - 60_000 (closes at now_ms + 3_540_000 > now_ms -> unclosed)
+            return [[float(now_ms - 60_000), 101.0, 102.0, 100.0, 101.5, 50.0]]
+
+    runner_c = SignalModeRunner(
+        cfg,
+        ExchangeClient("okx", ccxt_exchange=_OnlyUnclosedEx(), clock=clock),
+        db,
+        cache,
+        notifier=NotificationService(db, cfg, notifiers=[], clock=clock),
+        clock=clock,
+    )
+    df_c = runner_c._fetch_closed_df("SOL/USDT", "1h", 200, now_ms)
+    assert len(df_c) == 300
+
+
+def test_downtime_gap_ignores_ntp_steps_and_never_duplicates(tmp_path: Path) -> None:
+    """Small/negative NTP jumps must not record downtime; sleep + mono jump records once."""
+    cfg = load_config(_write_cfg(tmp_path, _load_portfolio_raw()), env_path=None)
+    db = Database(cfg.paths.db_path)
+    db.init_db()
+    cache = OHLCVCache(cfg.paths.data_dir)
+    clock = FixedClock(datetime(2026, 12, 6, 12, 0, tzinfo=UTC))
+    base_repo = BaseRepository(db, clock=clock)
+    t0 = int(clock.now_ts())
+    base_repo.set_state("last_signal_cycle_ts", str(t0))
+
+    runner = SignalModeRunner(
+        cfg,
+        ExchangeClient("okx", ccxt_exchange=type("Empty", (), {"has": {}, "markets": {}})()),
+        db,
+        cache,
+        notifier=NotificationService(db, cfg, notifiers=[], clock=clock),
+        clock=clock,
+    )
+
+    # Small positive NTP step (6s) & negative backward step (-300s) -> ignored
+    gap1, _ = runner._detect_and_record_gap(t0 + 6, monotonic_jump_sec=6.0)
+    assert gap1 is None
+    gap2, _ = runner._detect_and_record_gap(t0 - 300, monotonic_jump_sec=-300.0)
+    assert gap2 is None
+    assert base_repo.list_downtime_gaps() == []
+
+    # Real 2h laptop sleep with BOTH wall gap and monotonic jump -> recorded ONCE
+    gap3, prev3 = runner._detect_and_record_gap(t0 + 7200, monotonic_jump_sec=7200.0)
+    assert gap3 == 7200 and prev3 == t0
+    gaps = base_repo.list_downtime_gaps()
+    assert len(gaps) == 1
+    assert gaps[0]["gap_sec"] == 7200

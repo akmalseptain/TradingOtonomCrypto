@@ -88,10 +88,10 @@ journalctl --user -u bot.service -f
 
 Saat laptop sleep, mati, atau kehilangan koneksi internet:
 1. Siklus berikutnya otomatis mendeteksi selisih waktu terhadap `last_signal_cycle_ts` dan lompatan jam monotonic.
-2. Periode tidak terpantau dicatat ke tabel SQLite `downtime_gaps` (terlihat di dashboard halaman **Log & Error** serta **Kontrol & Semi**) dan mengirim notifikasi info.
+2. Periode tidak terpantau dicatat ke tabel SQLite `downtime_gaps` serta `bot_state` (`last_unmonitored_gap`, terlihat di dashboard halaman **Kontrol & Semi**) dan mengirim notifikasi info.
 3. Bot mengisi ulang candle tertutup ke cache lokal (`data/ohlcv/`) dan menyelesaikan evaluasi outcome sinyal tertunda (`+15m`, `+1h`, `+4h`, `+24h`, `+48h`).
-4. Untuk evaluasi berkala setiap 50 sinyal, jalankan:
+4. Untuk evaluasi berkala performa sinyal saat ini, jalankan:
    ```bash
-   ./run.sh report --forward
+   ./run.sh report
    ```
-   Laporan tersimpan di `reports/forward_report.md`.
+   Laporan tersimpan di direktori `reports/`.
