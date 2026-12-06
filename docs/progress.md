@@ -8,3 +8,14 @@
   - `config.trend_breakout.example.yaml` (sizing beku `risk_per_trade_pct: 0.35`, `max_positions: 3`, `max_exposure_per_coin_pct: 20.0`, `max_drawdown_pct: 10.0`; historis 3y: `PF 1.83`, `MaxDD 9.17%`, `Return +24.95%` vs B&H `-18.13%`)
   - `docs/frozen_params.yaml`, `docs/experiment_log.md` (43 varian), `docs/engine_changes.md`, `docs/data_manifest.md` (64 file OKX)
   - `tests/test_trend_breakout.py` (9 test komprehensif: non-vacuous anti-lookahead, batas 4h/1d, SL vs Donchian, B1-B4)
+
+## Langkah 2: Portofolio Dual-Strategi Mode Signal, Snapshot 5 Menit, & Gap Handling
+- **Branch:** `feature/portfolio-forward-signal`
+- **Status:** Dalam verifikasi & review independen
+- **Artefak:**
+  - Migrasi SQLite v3 (`src/storage/schema.py`): kolom `strategy_id` & `frozen_config_hash` di `signals`, `strategy_id` di `positions`, serta tabel `downtime_gaps`
+  - `src/core/config.py`: parser blok opsional `portfolio:` dengan hash SHA-256 deterministik (`compute_frozen_config_hash`)
+  - `config.portfolio.example.yaml`: preset beku berdampingan `three_phase_v2` (scanner watchlist `1h/4h`) + `trend_breakout_v1` (12 pair likuid tetap `4h/1d`), `mode: signal`, `live_enabled: false`, `llm.enabled: false`
+  - `src/tracker/signal_runner.py`, `src/tracker/repository.py`, `src/notify/base.py`: isolasi active/cooldown per `strategy_id`, label `btc_regime`, notifikasi bertag `[strategy_id]`, deteksi & backfill gap/sleep laptop
+  - `run.sh` (mendukung `--config`), `docs/fedora_setup.md` (panduan git clone private GitHub, `run.sh`, `systemd --user`)
+  - `tests/test_portfolio_signal.py`

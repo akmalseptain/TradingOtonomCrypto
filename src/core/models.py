@@ -115,6 +115,8 @@ class Signal:
     status: SignalStatus = SignalStatus.NEW
     mode: Mode = Mode.SIGNAL
     id: int | None = None
+    strategy_id: str = "three_phase"
+    frozen_config_hash: str = ""
 
 
 @dataclass
@@ -133,6 +135,7 @@ class Position:
     opened_ts: int
     closed_ts: int | None
     mode: str
+    strategy_id: str = "three_phase"
 
 
 @dataclass(frozen=True)

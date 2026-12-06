@@ -117,6 +117,13 @@ class PositionManager:
 
         gap_info = {"from_ts": prev_hb, "to_ts": ref_now, "gap_sec": gap_sec}
         self.base_repo.set_state("last_unmonitored_gap", json.dumps(gap_info, ensure_ascii=True))
+        self.base_repo.record_downtime_gap(
+            detected_ts=ref_now,
+            prev_ts=prev_hb,
+            gap_sec=gap_sec,
+            mode=self.broker.mode_name,
+            note="Pemulihan gap/sleep pada PositionManager",
+        )
         self._logger.warning(
             "Gap tidak terpantau terdeteksi: %ds (%d -> %d). Menjalankan backfill posisi terbuka.",
             gap_sec,

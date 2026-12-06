@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
-from dataclasses import dataclass, field
+import re
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -19,6 +22,8 @@ _ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _ALLOWED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _ALLOWED_LLM_ROLES = frozenset({"advisor", "strategy"})
 _ALLOWED_LLM_PROVIDERS = frozenset({"openai_compatible", "anthropic", "gemini", "local"})
+_ALLOWED_UNIVERSE_TYPES = frozenset({"scanner_watchlist", "fixed"})
+_STRATEGY_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
 @dataclass(frozen=True)
@@ -157,6 +162,48 @@ class LLMConfig:
 
 
 @dataclass(frozen=True)
+class PortfolioStrategyConfig:
+    """Frozen specification for one strategy slot in multi-strategy forward portfolio."""
+
+    strategy_id: str
+    enabled: bool
+    universe_type: str
+    fixed_symbols: tuple[str, ...]
+    strategy: StrategyConfig
+    exit: ExitConfig
+    risk: RiskConfig
+    frozen_config_hash: str
+
+
+def compute_frozen_config_hash(
+    *,
+    strategy_id: str,
+    universe_type: str,
+    fixed_symbols: tuple[str, ...],
+    strategy: StrategyConfig,
+    exit_cfg: ExitConfig,
+    risk: RiskConfig,
+) -> str:
+    """Compute a deterministic 16-hex SHA-256 hash of a strategy's frozen parameter bundle."""
+    strat_dict = asdict(strategy)
+    tf_val = strat_dict.get("trend_filter")
+    if isinstance(tf_val, TrendFilter):
+        strat_dict["trend_filter"] = tf_val.value
+    payload = {
+        "strategy_id": strategy_id,
+        "universe_type": universe_type,
+        "fixed_symbols": sorted(fixed_symbols),
+        "strategy": strat_dict,
+        "exit": asdict(exit_cfg),
+        "risk": asdict(risk),
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
 class BotConfig:
     mode: Mode
     execution_target: ExecutionTarget
@@ -176,6 +223,12 @@ class BotConfig:
     logging: LoggingConfig
     paths: PathsConfig
     llm: LLMConfig = field(default_factory=LLMConfig)
+    portfolio: tuple[PortfolioStrategyConfig, ...] = ()
+
+
+def bot_config_for_portfolio_slot(base: BotConfig, slot: PortfolioStrategyConfig) -> BotConfig:
+    """Return a derived BotConfig scoped to one portfolio strategy slot."""
+    return replace(base, strategy=slot.strategy, exit=slot.exit, risk=slot.risk)
 
 
 def _reject_unknown_keys(
@@ -300,7 +353,7 @@ def load_config(
         "logging",
         "paths",
     }
-    optional_top_keys = {"llm"}
+    optional_top_keys = {"llm", "portfolio"}
     unknown = set(raw.keys()) - (required_top_keys | optional_top_keys)
     if unknown:
         keys_str = ", ".join(sorted(unknown))
@@ -388,213 +441,16 @@ def load_config(
     )
 
     strategy_raw = _require_mapping(raw, "strategy")
-    _reject_unknown_keys(
-        "strategy",
-        strategy_raw,
-        {
-            "tf_signal",
-            "tf_confirm",
-            "pump_vol_x",
-            "dry_candles",
-            "dry_ratio_max",
-            "pullback_min",
-            "pullback_max",
-            "trend_filter",
-            "max_24h_gain_pct",
-            "cooldown_after_sl_hours",
-        },
-        optional_keys={
-            "name",
-            "entry_len",
-            "atr_sl_mult",
-            "sl_min_pct",
-            "regime_symbol",
-            "regime_tf",
-            "regime_slope_bars",
-            "rs_lookback_bars",
-        },
-    )
-    strat_name = str(strategy_raw.get("name", "three_phase")).strip().lower()
-    if strat_name not in _ALLOWED_STRATEGY_NAMES:
-        raise ConfigError(
-            f"strategy.name tidak valid: {strat_name}. Pilih: {sorted(_ALLOWED_STRATEGY_NAMES)}"
-        )
-
-    tf_signal = _as_non_empty_str(strategy_raw["tf_signal"], "strategy.tf_signal")
-    tf_confirm = _as_non_empty_str(strategy_raw["tf_confirm"], "strategy.tf_confirm")
-    try:
-        sig_sec = parse_timeframe_seconds(tf_signal)
-        conf_sec = parse_timeframe_seconds(tf_confirm)
-    except ValueError as exc:
-        raise ConfigError(str(exc)) from exc
-    if sig_sec >= conf_sec:
-        raise ConfigError(
-            f"strategy.tf_signal ({tf_signal}) harus lebih kecil dari tf_confirm ({tf_confirm})"
-        )
-
-    raw_regime_sym = strategy_raw.get("regime_symbol", "")
-    if raw_regime_sym is None:
-        raw_regime_sym = ""
-    if not isinstance(raw_regime_sym, str):
-        raise ConfigError("Field 'strategy.regime_symbol' harus berupa string (atau kosong)")
-    regime_symbol = raw_regime_sym.strip().upper()
-
-    regime_tf = _as_non_empty_str(strategy_raw.get("regime_tf", "1d"), "strategy.regime_tf")
-    try:
-        parse_timeframe_seconds(regime_tf)
-    except ValueError as exc:
-        raise ConfigError(f"strategy.regime_tf tidak valid: {exc}") from exc
-
-    regime_slope_bars = _as_int(
-        strategy_raw.get("regime_slope_bars", 0), "strategy.regime_slope_bars", min_val=0
-    )
-    rs_lookback_bars = _as_int(
-        strategy_raw.get("rs_lookback_bars", 0), "strategy.rs_lookback_bars", min_val=0
-    )
-    if (regime_slope_bars > 0 or rs_lookback_bars > 0) and not regime_symbol:
-        raise ConfigError(
-            "strategy.regime_symbol wajib diisi jika "
-            "regime_slope_bars > 0 atau rs_lookback_bars > 0"
-        )
-    if rs_lookback_bars > 0 and tf_confirm != regime_tf:
-        raise ConfigError(
-            f"strategy.tf_confirm ({tf_confirm}) harus sama dengan strategy.regime_tf "
-            f"({regime_tf}) saat rs_lookback_bars > 0 agar perbandingan RS sebanding"
-        )
-
-    pullback_min = _as_float(strategy_raw["pullback_min"], "strategy.pullback_min", gt=0.0, le=0.95)
-    pullback_max = _as_float(strategy_raw["pullback_max"], "strategy.pullback_max", gt=0.0, le=0.99)
-    if pullback_min >= pullback_max:
-        raise ConfigError("strategy.pullback_min harus < strategy.pullback_max")
-
-    try:
-        trend_filter = TrendFilter(
-            _as_non_empty_str(strategy_raw["trend_filter"], "strategy.trend_filter").lower()
-        )
-    except ValueError as exc:
-        raise ConfigError(
-            f"strategy.trend_filter tidak valid: {strategy_raw['trend_filter']}. Pilih ema21|vwap"
-        ) from exc
-
-    max_24h_gain_pct = _as_float(
-        strategy_raw["max_24h_gain_pct"], "strategy.max_24h_gain_pct", gt=0.0
-    )
-    if max_24h_gain_pct < scanner_cfg.min_change_24h_pct:
-        raise ConfigError(
-            "strategy.max_24h_gain_pct tidak boleh lebih kecil dari scanner.min_change_24h_pct"
-        )
-
-    sl_min_pct = _as_float(strategy_raw.get("sl_min_pct", 0.0), "strategy.sl_min_pct", ge=0.0)
-    strategy_cfg = StrategyConfig(
-        tf_signal=tf_signal,
-        tf_confirm=tf_confirm,
-        pump_vol_x=_as_float(strategy_raw["pump_vol_x"], "strategy.pump_vol_x", gt=1.0),
-        dry_candles=_as_int(strategy_raw["dry_candles"], "strategy.dry_candles", min_val=1),
-        dry_ratio_max=_as_float(
-            strategy_raw["dry_ratio_max"], "strategy.dry_ratio_max", gt=0.0, le=1.0
-        ),
-        pullback_min=pullback_min,
-        pullback_max=pullback_max,
-        trend_filter=trend_filter,
-        max_24h_gain_pct=max_24h_gain_pct,
-        cooldown_after_sl_hours=_as_float(
-            strategy_raw["cooldown_after_sl_hours"], "strategy.cooldown_after_sl_hours", ge=0.0
-        ),
-        name=strat_name,
-        entry_len=_as_int(strategy_raw.get("entry_len", 30), "strategy.entry_len", min_val=5),
-        atr_sl_mult=_as_float(
-            strategy_raw.get("atr_sl_mult", 2.5), "strategy.atr_sl_mult", gt=0.0, le=20.0
-        ),
-        sl_min_pct=sl_min_pct,
-        regime_symbol=regime_symbol,
-        regime_tf=regime_tf,
-        regime_slope_bars=regime_slope_bars,
-        rs_lookback_bars=rs_lookback_bars,
+    strategy_cfg = _parse_strategy_config(
+        strategy_raw, scanner_cfg, section_name="strategy", check_scanner_gain=True
     )
 
     exit_raw = _require_mapping(raw, "exit")
-    _reject_unknown_keys(
-        "exit",
-        exit_raw,
-        {
-            "sl_max_pct",
-            "tp1_pct",
-            "tp1_fraction",
-            "trailing_pct",
-            "time_stop_hours",
-            "time_stop_min_gain_pct",
-            "emergency_vol_x",
-        },
-        optional_keys={"donchian_exit_len"},
-    )
-    sl_max_pct = _as_float(exit_raw["sl_max_pct"], "exit.sl_max_pct", gt=0.0, le=50.0)
-    if sl_min_pct >= sl_max_pct:
-        raise ConfigError(
-            f"strategy.sl_min_pct ({sl_min_pct}) harus lebih kecil dari "
-            f"exit.sl_max_pct ({sl_max_pct})"
-        )
-    donchian_exit_len = _as_int(
-        exit_raw.get("donchian_exit_len", 0), "exit.donchian_exit_len", min_val=0
-    )
-    if donchian_exit_len == 1:
-        raise ConfigError("exit.donchian_exit_len harus 0 (nonaktif) atau >= 2")
-
-    exit_cfg = ExitConfig(
-        sl_max_pct=sl_max_pct,
-        tp1_pct=_as_float(exit_raw["tp1_pct"], "exit.tp1_pct", gt=0.0),
-        tp1_fraction=_as_float(exit_raw["tp1_fraction"], "exit.tp1_fraction", gt=0.0, le=1.0),
-        trailing_pct=_as_float(exit_raw["trailing_pct"], "exit.trailing_pct", gt=0.0, le=50.0),
-        time_stop_hours=_as_float(exit_raw["time_stop_hours"], "exit.time_stop_hours", gt=0.0),
-        time_stop_min_gain_pct=_as_float(
-            exit_raw["time_stop_min_gain_pct"], "exit.time_stop_min_gain_pct", ge=0.0
-        ),
-        emergency_vol_x=_as_float(exit_raw["emergency_vol_x"], "exit.emergency_vol_x", gt=1.0),
-        donchian_exit_len=donchian_exit_len,
-    )
+    exit_cfg = _parse_exit_config(exit_raw, sl_min_pct=strategy_cfg.sl_min_pct, section_name="exit")
 
     # Risk limits must stay strictly positive so risk controls cannot be disabled via config.
     risk_raw = _require_mapping(raw, "risk")
-    _reject_unknown_keys(
-        "risk",
-        risk_raw,
-        {
-            "risk_per_trade_pct",
-            "max_positions",
-            "max_exposure_per_coin_pct",
-            "daily_loss_limit_pct",
-            "max_consecutive_sl",
-            "max_drawdown_pct",
-            "max_slippage_pct",
-            "order_timeout_sec",
-        },
-    )
-    risk_cfg = RiskConfig(
-        risk_per_trade_pct=_as_float(
-            risk_raw["risk_per_trade_pct"], "risk.risk_per_trade_pct", gt=0.0, le=20.0
-        ),
-        max_positions=_as_int(risk_raw["max_positions"], "risk.max_positions", min_val=1),
-        max_exposure_per_coin_pct=_as_float(
-            risk_raw["max_exposure_per_coin_pct"],
-            "risk.max_exposure_per_coin_pct",
-            gt=0.0,
-            le=100.0,
-        ),
-        daily_loss_limit_pct=_as_float(
-            risk_raw["daily_loss_limit_pct"], "risk.daily_loss_limit_pct", gt=0.0, le=100.0
-        ),
-        max_consecutive_sl=_as_int(
-            risk_raw["max_consecutive_sl"], "risk.max_consecutive_sl", min_val=1
-        ),
-        max_drawdown_pct=_as_float(
-            risk_raw["max_drawdown_pct"], "risk.max_drawdown_pct", gt=0.0, le=100.0
-        ),
-        max_slippage_pct=_as_float(
-            risk_raw["max_slippage_pct"], "risk.max_slippage_pct", gt=0.0, le=20.0
-        ),
-        order_timeout_sec=_as_int(
-            risk_raw["order_timeout_sec"], "risk.order_timeout_sec", min_val=1
-        ),
-    )
+    risk_cfg = _parse_risk_config(risk_raw, section_name="risk")
 
     costs_raw = _require_mapping(raw, "costs")
     _reject_unknown_keys("costs", costs_raw, {"fee_pct", "slippage_pct"})
@@ -672,6 +528,7 @@ def load_config(
     )
 
     llm_cfg = _parse_llm_config(raw.get("llm"))
+    portfolio_cfg = _parse_portfolio_config(raw.get("portfolio"), scanner_cfg, risk_cfg)
 
     return BotConfig(
         mode=mode,
@@ -692,7 +549,358 @@ def load_config(
         logging=logging_cfg,
         paths=paths_cfg,
         llm=llm_cfg,
+        portfolio=portfolio_cfg,
     )
+
+
+def _parse_strategy_config(
+    strategy_raw: dict[str, Any],
+    scanner_cfg: ScannerConfig,
+    *,
+    section_name: str = "strategy",
+    check_scanner_gain: bool = True,
+) -> StrategyConfig:
+    _reject_unknown_keys(
+        section_name,
+        strategy_raw,
+        {
+            "tf_signal",
+            "tf_confirm",
+            "pump_vol_x",
+            "dry_candles",
+            "dry_ratio_max",
+            "pullback_min",
+            "pullback_max",
+            "trend_filter",
+            "max_24h_gain_pct",
+            "cooldown_after_sl_hours",
+        },
+        optional_keys={
+            "name",
+            "entry_len",
+            "atr_sl_mult",
+            "sl_min_pct",
+            "regime_symbol",
+            "regime_tf",
+            "regime_slope_bars",
+            "rs_lookback_bars",
+        },
+    )
+    strat_name = _as_non_empty_str(
+        strategy_raw.get("name", "three_phase"), f"{section_name}.name"
+    ).lower()
+    if strat_name not in _ALLOWED_STRATEGY_NAMES:
+        raise ConfigError(
+            f"{section_name}.name tidak valid: {strat_name}. "
+            f"Pilih: {sorted(_ALLOWED_STRATEGY_NAMES)}"
+        )
+
+    tf_signal = _as_non_empty_str(strategy_raw["tf_signal"], f"{section_name}.tf_signal")
+    tf_confirm = _as_non_empty_str(strategy_raw["tf_confirm"], f"{section_name}.tf_confirm")
+    try:
+        sig_sec = parse_timeframe_seconds(tf_signal)
+        conf_sec = parse_timeframe_seconds(tf_confirm)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    if sig_sec >= conf_sec:
+        raise ConfigError(
+            f"{section_name}.tf_signal ({tf_signal}) harus lebih kecil "
+            f"dari tf_confirm ({tf_confirm})"
+        )
+
+    raw_regime_sym = strategy_raw.get("regime_symbol", "")
+    if raw_regime_sym is None:
+        raw_regime_sym = ""
+    if not isinstance(raw_regime_sym, str):
+        raise ConfigError(f"Field '{section_name}.regime_symbol' harus berupa string (atau kosong)")
+    regime_symbol = raw_regime_sym.strip().upper()
+
+    regime_tf = _as_non_empty_str(strategy_raw.get("regime_tf", "1d"), f"{section_name}.regime_tf")
+    try:
+        parse_timeframe_seconds(regime_tf)
+    except ValueError as exc:
+        raise ConfigError(f"{section_name}.regime_tf tidak valid: {exc}") from exc
+
+    regime_slope_bars = _as_int(
+        strategy_raw.get("regime_slope_bars", 0), f"{section_name}.regime_slope_bars", min_val=0
+    )
+    rs_lookback_bars = _as_int(
+        strategy_raw.get("rs_lookback_bars", 0), f"{section_name}.rs_lookback_bars", min_val=0
+    )
+    if (regime_slope_bars > 0 or rs_lookback_bars > 0) and not regime_symbol:
+        raise ConfigError(
+            f"{section_name}.regime_symbol wajib diisi jika "
+            "regime_slope_bars > 0 atau rs_lookback_bars > 0"
+        )
+    if rs_lookback_bars > 0 and tf_confirm != regime_tf:
+        raise ConfigError(
+            f"{section_name}.tf_confirm ({tf_confirm}) harus sama dengan "
+            f"{section_name}.regime_tf ({regime_tf}) saat rs_lookback_bars > 0 "
+            "agar perbandingan RS sebanding"
+        )
+
+    pullback_min = _as_float(
+        strategy_raw["pullback_min"], f"{section_name}.pullback_min", gt=0.0, le=0.95
+    )
+    pullback_max = _as_float(
+        strategy_raw["pullback_max"], f"{section_name}.pullback_max", gt=0.0, le=0.99
+    )
+    if pullback_min >= pullback_max:
+        raise ConfigError(f"{section_name}.pullback_min harus < {section_name}.pullback_max")
+
+    try:
+        trend_filter = TrendFilter(
+            _as_non_empty_str(strategy_raw["trend_filter"], f"{section_name}.trend_filter").lower()
+        )
+    except ValueError as exc:
+        raise ConfigError(
+            f"{section_name}.trend_filter tidak valid: {strategy_raw['trend_filter']}. "
+            "Pilih ema21|vwap"
+        ) from exc
+
+    max_24h_gain_pct = _as_float(
+        strategy_raw["max_24h_gain_pct"], f"{section_name}.max_24h_gain_pct", gt=0.0
+    )
+    if check_scanner_gain and max_24h_gain_pct < scanner_cfg.min_change_24h_pct:
+        raise ConfigError(
+            f"{section_name}.max_24h_gain_pct tidak boleh lebih kecil "
+            "dari scanner.min_change_24h_pct"
+        )
+
+    sl_min_pct = _as_float(
+        strategy_raw.get("sl_min_pct", 0.0), f"{section_name}.sl_min_pct", ge=0.0
+    )
+    return StrategyConfig(
+        tf_signal=tf_signal,
+        tf_confirm=tf_confirm,
+        pump_vol_x=_as_float(strategy_raw["pump_vol_x"], f"{section_name}.pump_vol_x", gt=1.0),
+        dry_candles=_as_int(strategy_raw["dry_candles"], f"{section_name}.dry_candles", min_val=1),
+        dry_ratio_max=_as_float(
+            strategy_raw["dry_ratio_max"], f"{section_name}.dry_ratio_max", gt=0.0, le=1.0
+        ),
+        pullback_min=pullback_min,
+        pullback_max=pullback_max,
+        trend_filter=trend_filter,
+        max_24h_gain_pct=max_24h_gain_pct,
+        cooldown_after_sl_hours=_as_float(
+            strategy_raw["cooldown_after_sl_hours"],
+            f"{section_name}.cooldown_after_sl_hours",
+            ge=0.0,
+        ),
+        name=strat_name,
+        entry_len=_as_int(
+            strategy_raw.get("entry_len", 30), f"{section_name}.entry_len", min_val=5
+        ),
+        atr_sl_mult=_as_float(
+            strategy_raw.get("atr_sl_mult", 2.5), f"{section_name}.atr_sl_mult", gt=0.0, le=20.0
+        ),
+        sl_min_pct=sl_min_pct,
+        regime_symbol=regime_symbol,
+        regime_tf=regime_tf,
+        regime_slope_bars=regime_slope_bars,
+        rs_lookback_bars=rs_lookback_bars,
+    )
+
+
+def _parse_exit_config(
+    exit_raw: dict[str, Any],
+    *,
+    sl_min_pct: float,
+    section_name: str = "exit",
+) -> ExitConfig:
+    _reject_unknown_keys(
+        section_name,
+        exit_raw,
+        {
+            "sl_max_pct",
+            "tp1_pct",
+            "tp1_fraction",
+            "trailing_pct",
+            "time_stop_hours",
+            "time_stop_min_gain_pct",
+            "emergency_vol_x",
+        },
+        optional_keys={"donchian_exit_len"},
+    )
+    sl_max_pct = _as_float(exit_raw["sl_max_pct"], f"{section_name}.sl_max_pct", gt=0.0, le=50.0)
+    if sl_min_pct >= sl_max_pct:
+        raise ConfigError(
+            f"sl_min_pct ({sl_min_pct}) harus lebih kecil dari "
+            f"{section_name}.sl_max_pct ({sl_max_pct})"
+        )
+    donchian_exit_len = _as_int(
+        exit_raw.get("donchian_exit_len", 0), f"{section_name}.donchian_exit_len", min_val=0
+    )
+    if donchian_exit_len == 1:
+        raise ConfigError(f"{section_name}.donchian_exit_len harus 0 (nonaktif) atau >= 2")
+
+    return ExitConfig(
+        sl_max_pct=sl_max_pct,
+        tp1_pct=_as_float(exit_raw["tp1_pct"], f"{section_name}.tp1_pct", gt=0.0),
+        tp1_fraction=_as_float(
+            exit_raw["tp1_fraction"], f"{section_name}.tp1_fraction", gt=0.0, le=1.0
+        ),
+        trailing_pct=_as_float(
+            exit_raw["trailing_pct"], f"{section_name}.trailing_pct", gt=0.0, le=50.0
+        ),
+        time_stop_hours=_as_float(
+            exit_raw["time_stop_hours"], f"{section_name}.time_stop_hours", gt=0.0
+        ),
+        time_stop_min_gain_pct=_as_float(
+            exit_raw["time_stop_min_gain_pct"], f"{section_name}.time_stop_min_gain_pct", ge=0.0
+        ),
+        emergency_vol_x=_as_float(
+            exit_raw["emergency_vol_x"], f"{section_name}.emergency_vol_x", gt=1.0
+        ),
+        donchian_exit_len=donchian_exit_len,
+    )
+
+
+def _parse_risk_config(risk_raw: dict[str, Any], *, section_name: str = "risk") -> RiskConfig:
+    _reject_unknown_keys(
+        section_name,
+        risk_raw,
+        {
+            "risk_per_trade_pct",
+            "max_positions",
+            "max_exposure_per_coin_pct",
+            "daily_loss_limit_pct",
+            "max_consecutive_sl",
+            "max_drawdown_pct",
+            "max_slippage_pct",
+            "order_timeout_sec",
+        },
+    )
+    return RiskConfig(
+        risk_per_trade_pct=_as_float(
+            risk_raw["risk_per_trade_pct"], f"{section_name}.risk_per_trade_pct", gt=0.0, le=20.0
+        ),
+        max_positions=_as_int(
+            risk_raw["max_positions"], f"{section_name}.max_positions", min_val=1
+        ),
+        max_exposure_per_coin_pct=_as_float(
+            risk_raw["max_exposure_per_coin_pct"],
+            f"{section_name}.max_exposure_per_coin_pct",
+            gt=0.0,
+            le=100.0,
+        ),
+        daily_loss_limit_pct=_as_float(
+            risk_raw["daily_loss_limit_pct"],
+            f"{section_name}.daily_loss_limit_pct",
+            gt=0.0,
+            le=100.0,
+        ),
+        max_consecutive_sl=_as_int(
+            risk_raw["max_consecutive_sl"], f"{section_name}.max_consecutive_sl", min_val=1
+        ),
+        max_drawdown_pct=_as_float(
+            risk_raw["max_drawdown_pct"], f"{section_name}.max_drawdown_pct", gt=0.0, le=100.0
+        ),
+        max_slippage_pct=_as_float(
+            risk_raw["max_slippage_pct"], f"{section_name}.max_slippage_pct", gt=0.0, le=20.0
+        ),
+        order_timeout_sec=_as_int(
+            risk_raw["order_timeout_sec"], f"{section_name}.order_timeout_sec", min_val=1
+        ),
+    )
+
+
+def _parse_portfolio_config(
+    portfolio_raw: Any,
+    scanner_cfg: ScannerConfig,
+    default_risk: RiskConfig,
+) -> tuple[PortfolioStrategyConfig, ...]:
+    if portfolio_raw is None:
+        return ()
+    if not isinstance(portfolio_raw, list):
+        raise ConfigError("Bagian 'portfolio' harus berupa list strategi YAML")
+    if len(portfolio_raw) == 0:
+        return ()
+
+    seen_ids: set[str] = set()
+    slots: list[PortfolioStrategyConfig] = []
+    for idx, entry in enumerate(portfolio_raw):
+        sec = f"portfolio[{idx}]"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{sec} harus berupa mapping/object YAML")
+        _reject_unknown_keys(
+            sec,
+            entry,
+            {"strategy_id", "universe_type", "strategy", "exit"},
+            optional_keys={"enabled", "fixed_symbols", "risk"},
+        )
+        strategy_id = _as_non_empty_str(entry["strategy_id"], f"{sec}.strategy_id").lower()
+        if not _STRATEGY_ID_RE.match(strategy_id):
+            raise ConfigError(
+                f"{sec}.strategy_id tidak valid: '{strategy_id}'. "
+                "Gunakan huruf kecil, angka, '_' atau '-' (maks 64 karakter)."
+            )
+        if strategy_id in seen_ids:
+            raise ConfigError(f"Duplikat portfolio strategy_id: '{strategy_id}'")
+        seen_ids.add(strategy_id)
+
+        enabled = _as_bool(entry.get("enabled", True), f"{sec}.enabled")
+        universe_type = _as_non_empty_str(entry["universe_type"], f"{sec}.universe_type").lower()
+        if universe_type not in _ALLOWED_UNIVERSE_TYPES:
+            raise ConfigError(
+                f"{sec}.universe_type tidak valid: '{universe_type}'. "
+                f"Pilih: {sorted(_ALLOWED_UNIVERSE_TYPES)}"
+            )
+
+        raw_fixed = entry.get("fixed_symbols", [])
+        if raw_fixed is None:
+            raw_fixed = []
+        fixed_symbols = _as_str_tuple(raw_fixed, f"{sec}.fixed_symbols")
+        if universe_type == "fixed":
+            if len(fixed_symbols) == 0:
+                raise ConfigError(
+                    f"{sec}.fixed_symbols wajib diisi minimal 1 pair jika universe_type='fixed'"
+                )
+            for sym in fixed_symbols:
+                if "/" not in sym:
+                    raise ConfigError(
+                        f"{sec}.fixed_symbols berisi simbol tidak valid: '{sym}' "
+                        "(gunakan format BASE/QUOTE)"
+                    )
+
+        strat_map = _require_mapping(entry, "strategy")
+        sub_strategy = _parse_strategy_config(
+            strat_map,
+            scanner_cfg,
+            section_name=f"{sec}.strategy",
+            check_scanner_gain=(universe_type == "scanner_watchlist"),
+        )
+        exit_map = _require_mapping(entry, "exit")
+        sub_exit = _parse_exit_config(
+            exit_map, sl_min_pct=sub_strategy.sl_min_pct, section_name=f"{sec}.exit"
+        )
+        if "risk" in entry and entry["risk"] is not None:
+            risk_map = _require_mapping(entry, "risk")
+            sub_risk = _parse_risk_config(risk_map, section_name=f"{sec}.risk")
+        else:
+            sub_risk = default_risk
+
+        frozen_hash = compute_frozen_config_hash(
+            strategy_id=strategy_id,
+            universe_type=universe_type,
+            fixed_symbols=fixed_symbols,
+            strategy=sub_strategy,
+            exit_cfg=sub_exit,
+            risk=sub_risk,
+        )
+        slots.append(
+            PortfolioStrategyConfig(
+                strategy_id=strategy_id,
+                enabled=enabled,
+                universe_type=universe_type,
+                fixed_symbols=fixed_symbols,
+                strategy=sub_strategy,
+                exit=sub_exit,
+                risk=sub_risk,
+                frozen_config_hash=frozen_hash,
+            )
+        )
+    return tuple(slots)
 
 
 def _as_str_allow_empty(value: Any, field_name: str) -> str:

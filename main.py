@@ -320,15 +320,16 @@ def _handle_signal(
 
     if getattr(args, "once", False):
         res = runner.run_once()
+        gap_msg = f" | Gap: {res.gap_detected_sec}s" if res.gap_detected_sec else ""
         print(
             f"[OK] Siklus sinyal selesai | Watchlist: {res.watchlist_size} | "
             f"Sinyal baru: {len(res.signals_generated)} | "
-            f"Outcome terselesaikan: {res.outcomes_resolved} | Halted: {res.halted}"
+            f"Outcome terselesaikan: {res.outcomes_resolved}{gap_msg} | Halted: {res.halted}"
         )
         for sig in res.signals_generated:
             print(
-                f"  - SINYAL {sig.symbol}: entry={sig.entry:.6g}, stop={sig.stop:.6g}, "
-                f"tp1={sig.tp1:.6g}, rr={sig.rr:.2f}"
+                f"  - SINYAL [{sig.strategy_id}] {sig.symbol}: entry={sig.entry:.6g}, "
+                f"stop={sig.stop:.6g}, tp1={sig.tp1:.6g}, rr={sig.rr:.2f}"
             )
         return 0
 
@@ -345,15 +346,23 @@ def _handle_signal(
             jump = detect_clock_jump(state["prev_wall"], state["prev_mono"], curr_wall, curr_mono)
             if jump is not None:
                 logger.warning("Terdeteksi lompatan jam/sleep sebesar %.1f detik.", jump)
+                repo.record_downtime_gap(
+                    detected_ts=int(curr_wall),
+                    prev_ts=int(state["prev_wall"]),
+                    gap_sec=int(abs(jump)),
+                    mode=config.mode.value,
+                    note="Lompatan jam/sleep terdeteksi oleh monotonic clock (signal loop)",
+                )
             state["prev_wall"] = curr_wall
             state["prev_mono"] = curr_mono
 
             res = runner.run_once()
             logger.info(
-                "Siklus signal: watchlist=%d sinyal_baru=%d outcomes=%d",
+                "Siklus signal: watchlist=%d sinyal_baru=%d outcomes=%d gap=%s",
                 res.watchlist_size,
                 len(res.signals_generated),
                 res.outcomes_resolved,
+                res.gap_detected_sec,
             )
 
         def _shutdown_handler(signum: int, _frame: Any) -> None:

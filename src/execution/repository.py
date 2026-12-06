@@ -37,6 +37,7 @@ class ExecutionRepository:
             opened_ts=int(row["opened_ts"]),
             closed_ts=int(row["closed_ts"]) if row["closed_ts"] is not None else None,
             mode=str(row["mode"]),
+            strategy_id=str(dict(row).get("strategy_id") or "three_phase"),
         )
 
     @staticmethod
@@ -70,6 +71,7 @@ class ExecutionRepository:
         opened_ts: int,
         mode: str,
         status: PositionStatus = PositionStatus.OPEN,
+        strategy_id: str = "three_phase",
     ) -> Position:
         ts_json = json.dumps(trailing_state, ensure_ascii=True, sort_keys=True)
         with self.db.transaction() as conn:
@@ -77,9 +79,9 @@ class ExecutionRepository:
                 """
                 INSERT INTO positions (
                     signal_id, symbol, qty, entry, stop, tp1,
-                    trailing_state, status, opened_ts, closed_ts, mode
+                    trailing_state, status, opened_ts, closed_ts, mode, strategy_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?);
                 """,
                 (
                     signal_id,
@@ -92,6 +94,7 @@ class ExecutionRepository:
                     status.value,
                     int(opened_ts),
                     mode,
+                    strategy_id,
                 ),
             )
             pos_id = int(cursor.lastrowid or 0)
@@ -108,6 +111,7 @@ class ExecutionRepository:
             opened_ts=int(opened_ts),
             closed_ts=None,
             mode=mode,
+            strategy_id=strategy_id,
         )
 
     def get_position(self, position_id: int) -> Position | None:
