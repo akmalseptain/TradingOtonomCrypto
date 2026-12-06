@@ -127,8 +127,7 @@ class SignalModeRunner:
                 self.base_repo.update_command_status(cid, "done")
                 self._logger.warning("Command STOP #%d diterapkan pada mode signal.", cid)
             elif action == "RESUME":
-                if stop_path.exists():
-                    stop_path.unlink()
+                stop_path.unlink(missing_ok=True)
                 self.base_repo.set_state("status", "RUNNING")
                 self.base_repo.set_state("halt_reason", "")
                 self.base_repo.update_command_status(cid, "done")

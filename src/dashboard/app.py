@@ -55,6 +55,7 @@ def main() -> None:
         "Halaman",
         [
             "Ringkasan",
+            "Forward Test (v3)",
             "Kontrol & Semi",
             "Watchlist",
             "Sinyal",
@@ -73,6 +74,8 @@ def main() -> None:
 
     if page == "Ringkasan":
         _render_overview(provider, config.timezone)
+    elif page == "Forward Test (v3)":
+        _render_forward_report(provider, config.timezone)
     elif page == "Kontrol & Semi":
         _render_control_and_semi(provider, config.timezone)
     elif page == "Watchlist":
@@ -441,6 +444,127 @@ def _render_logs(provider: DashboardDataProvider, tz_name: str) -> None:
         st.info("File logs/bot.log belum tersedia.")
     else:
         st.code(log_text, language="text")
+
+
+def _render_forward_report(provider: DashboardDataProvider, tz_name: str) -> None:
+    st.header("Laporan Forward Test Evidence-First (Master Prompt v3)")
+    report = provider.get_forward_report(resamples=10_000)
+
+    n_variants = int(report["total_historical_variants_tested"])
+    st.info(
+        f"Batas mulai forward: `{report.get('frozen_at_utc') or '-'}` | "
+        f"Bootstrap: `{report['bootstrap_resamples']:,}` resampel | "
+        f"Varian historis diuji: **{n_variants}** "
+        "(peringatan multiple testing & data mining aktif)."
+    )
+
+    strategies: dict[str, dict] = report.get("strategies") or {}
+    if not strategies:
+        st.info("Belum ada strategi terdaftar untuk evaluasi forward.")
+        return
+
+    summary_rows = []
+    for sid, item in strategies.items():
+        pf_val = item["profit_factor"]
+        pf_str = "inf" if pf_val == float("inf") else f"{pf_val:.3f}"
+        br = item["bootstrap_r"]
+        summary_rows.append(
+            {
+                "strategi": sid,
+                "sinyal_forward": item["total_forward_signals"],
+                "trade_selesai": f"{item['resolved_trades']}/{item['minimum_required']}",
+                "expectancy_r": item["expectancy_r"],
+                "expectancy_pct": item["expectancy_pct"],
+                "profit_factor": pf_str,
+                "max_dd_pct": item["max_drawdown_pct"],
+                "p_exp_pos_pct": round(br["prob_positive"] * 100.0, 1),
+                "ci80_low_r": br["ci80_low"],
+                "jendela_positif": f"{item['positive_windows']}/{item['total_windows']}",
+                "kesimpulan": item["verdict"],
+            }
+        )
+    st.subheader("Ringkasan Keputusan Per Strategi")
+    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+
+    selected_sid = st.selectbox(
+        "Detail Statistik Strategi",
+        list(strategies.keys()),
+        key="forward_report_strategy",
+    )
+    det = strategies[selected_sid]
+    verdict = str(det["verdict"])
+    if verdict == "LOLOS KE PAPER":
+        st.success(f"Kesimpulan [{selected_sid}]: {verdict} | {det['recommendation']}")
+    elif verdict == "TIDAK LOLOS":
+        st.error(f"Kesimpulan [{selected_sid}]: {verdict} | {det['recommendation']}")
+    else:
+        st.warning(f"Kesimpulan [{selected_sid}]: {verdict} | {det['recommendation']}")
+
+    if det["suspicious_flag"]:
+        st.error(
+            "PERINGATAN HASIL MENCURIGAKAN (Bagian 2): "
+            + "; ".join(det["suspicious_reasons"])
+            + ". Wajib audit look-ahead, recursive, dan data leakage!"
+        )
+
+    if det["failed_criteria"]:
+        st.subheader("Kriteria Bagian 1 yang Belum Terpenuhi")
+        for fc in det["failed_criteria"]:
+            st.markdown(f"- {fc}")
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Trade Selesai", f"{det['resolved_trades']}/{det['minimum_required']}")
+    c2.metric("Expectancy Bersih", f"{det['expectancy_r']:+.4f} R ({det['expectancy_pct']:+.2f}%)")
+    pf_val = det["profit_factor"]
+    c3.metric("Profit Factor", "inf" if pf_val == float("inf") else f"{pf_val:.3f}")
+    c4.metric("Max Drawdown", f"{det['max_drawdown_pct']:.2f}%")
+
+    br = det["bootstrap_r"]
+    ex3 = det["ex_top3"]
+    c5, c6, c7, c8 = st.columns(4)
+    c5.metric("P(Expectancy > 0)", f"{br['prob_positive'] * 100:.1f}%")
+    c6.metric("CI 80% Bawah (R)", f"{br['ci80_low']:+.4f} R")
+    c7.metric("Profit Tanpa Top-3", f"{ex3['profit_ex_top3_usdt']:+.2f} USDT")
+    c8.metric("Hit Rate (Info Saja)", f"{det['hit_rate_pct']:.1f}%")
+
+    eq_pts = det.get("equity_curve") or []
+    if len(eq_pts) >= 2:
+        eq_df = pd.DataFrame(eq_pts)
+        eq_df["waktu"] = eq_df["ts"].apply(lambda t: _fmt_ts(t, tz_name))
+        fig_eq = px.line(
+            eq_df, x="waktu", y="equity", title=f"Simulasi Kurva Ekuitas Forward ({selected_sid})"
+        )
+        st.plotly_chart(fig_eq, use_container_width=True)
+
+    if det["time_windows"]:
+        st.subheader("Konsistensi 4 Jendela Waktu")
+        st.dataframe(pd.DataFrame(det["time_windows"]), use_container_width=True, hide_index=True)
+
+    col_coin, col_reg = st.columns(2)
+    with col_coin:
+        st.subheader("Per Koin")
+        if det["per_coin"]:
+            st.dataframe(pd.DataFrame(det["per_coin"]), use_container_width=True, hide_index=True)
+        else:
+            st.info("Belum ada trade per koin.")
+    with col_reg:
+        st.subheader("Per Rezim BTC")
+        if det["per_btc_regime"]:
+            st.dataframe(
+                pd.DataFrame(det["per_btc_regime"]), use_container_width=True, hide_index=True
+            )
+        else:
+            st.info("Belum ada trade per rezim BTC.")
+
+    cst = det["costs"]
+    mt = det["multiple_testing"]
+    st.caption(
+        f"Biaya PP: {cst['roundtrip_cost_pct']:.2f}% | "
+        f"Fee simulasi: {cst['total_fee_usdt']:.4f} USDT | "
+        f"Slippage: {cst['total_slippage_usdt']:.4f} USDT | "
+        f"Biaya API LLM aktual: ${cst['llm_api_cost_usd']:.6f} ({cst['llm_calls']} call) | "
+        f"Deflated Sharpe Prob (N={int(mt['variants_tested'])}): {mt['dsr_prob'] * 100:.1f}%"
+    )
 
 
 if __name__ == "__main__":

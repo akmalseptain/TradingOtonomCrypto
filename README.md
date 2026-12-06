@@ -124,7 +124,7 @@ Seluruh perintah menerima opsi global `--config <path>` (default `config.yaml`) 
 | `python main.py data download [--days N] [--pairs ...] [--timeframes ...] [--format parquet\|csv]` | Unduh dan simpan cache OHLCV historis dengan resume checkpoint |
 | `python main.py data check [--exchange NAME]` | Audit integritas cache OHLCV (duplikat, gap, bar tidak urut, OHLC tidak valid) |
 | `python main.py backtest [--mode pairs\|scanner] [--pairs ...] [--exchange NAME] [--walk-forward] [--sensitivity] [--output-dir DIR]` | Jalankan backtest historis, walk-forward, dan uji sensitivitas parameter/biaya |
-| `python main.py report [--output PATH]` | Hasilkan laporan performa forward tracking sinyal dalam format Markdown |
+| `python main.py report [--forward] [--frozen-after TS] [--resamples N] [--output PATH]` | Hasilkan laporan sinyal atau laporan forward test v3 (`--forward`: bootstrap >= 10.000, CI 80/95%, verdict 3 tingkat ke `reports/forward_report.md`) |
 | `python main.py dashboard` | Jalankan dashboard Streamlit lokal di `127.0.0.1:8501` |
 | `python main.py stop` | Aktifkan kill switch (tulis file `STOP`, kirim perintah `STOP`, hentikan bot) |
 | `python main.py resume` | Hapus `STOP` dan reset status `HALTED`/`STOPPED` setelah verifikasi manual |

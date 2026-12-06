@@ -90,8 +90,8 @@ Saat laptop sleep, mati, atau kehilangan koneksi internet:
 1. Siklus berikutnya otomatis mendeteksi selisih waktu terhadap `last_signal_cycle_ts` dan lompatan jam monotonic.
 2. Periode tidak terpantau dicatat ke tabel SQLite `downtime_gaps` serta `bot_state` (`last_unmonitored_gap`, terlihat di dashboard halaman **Log & Error** serta **Kontrol & Semi**) dan mengirim notifikasi info.
 3. Bot mengisi ulang candle tertutup ke cache lokal (`data/ohlcv/`) dan menyelesaikan evaluasi outcome sinyal tertunda (`+15m`, `+1h`, `+4h`, `+24h`, `+48h`).
-4. Untuk evaluasi berkala performa sinyal saat ini, jalankan:
+4. Untuk evaluasi berkala setiap 50 sinyal (dengan bootstrap >= 10.000 resampel dan kesimpulan otomatis 3 tingkat), jalankan:
    ```bash
-   ./run.sh report
+   ./run.sh report --forward
    ```
-   Laporan tersimpan di direktori `reports/`.
+   Laporan tersimpan di `reports/forward_report.md` dan juga tampil di dashboard halaman **Forward Test (v3)**.

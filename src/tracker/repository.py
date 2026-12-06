@@ -10,6 +10,19 @@ from src.core.models import FirstTouch, Signal, SignalStatus, resolve_signal_str
 from src.storage.database import Database
 
 
+def _safe_parse_reason_json(raw: Any) -> dict[str, Any]:
+    """Safely parse reason_json into a dict without crashing on malformed/non-dict JSON."""
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 class SignalRepository:
     """Persists signals and horizon outcomes idempotently in SQLite WAL."""
 
@@ -63,7 +76,7 @@ class SignalRepository:
         if row is None:
             return None
         item = dict(row)
-        item["reason"] = json.loads(item["reason_json"])
+        item["reason"] = _safe_parse_reason_json(item.get("reason_json"))
         return item
 
     def list_strategy_ids(self) -> list[str]:
@@ -106,7 +119,7 @@ class SignalRepository:
         result: list[dict[str, Any]] = []
         for r in rows:
             item = dict(r)
-            item["reason"] = json.loads(item["reason_json"])
+            item["reason"] = _safe_parse_reason_json(item.get("reason_json"))
             result.append(item)
         return result
 

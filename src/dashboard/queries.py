@@ -21,6 +21,7 @@ from src.scanner.watchlist import WatchlistManager
 from src.storage.database import Database
 from src.storage.repository import BaseRepository
 from src.strategy.indicators import ema
+from src.tracker.forward_report import ForwardReportGenerator
 from src.tracker.report import SignalReportGenerator
 from src.tracker.repository import SignalRepository
 
@@ -45,6 +46,7 @@ class DashboardDataProvider:
         self.signal_repo = SignalRepository(db, clock=self.clock)
         self.notif_service = NotificationService(db, config, notifiers=[], clock=self.clock)
         self.report_gen = SignalReportGenerator(config, db, clock=self.clock)
+        self.forward_report_gen = ForwardReportGenerator(config, db, clock=self.clock)
 
     def get_overview_metrics(self) -> dict[str, Any]:
         state = self.base_repo.get_all_state()
@@ -186,6 +188,17 @@ class DashboardDataProvider:
 
     def get_signal_performance(self, *, strategy_id: str | None = None) -> dict[str, Any]:
         return self.report_gen.compute_metrics(strategy_id=strategy_id)
+
+    def get_forward_report(
+        self,
+        *,
+        frozen_after_ts: int | None = None,
+        resamples: int = 10_000,
+    ) -> dict[str, Any]:
+        return self.forward_report_gen.compute_report(
+            frozen_after_ts=frozen_after_ts,
+            resamples=resamples,
+        )
 
     def get_notifications_df(self, *, unread_only: bool = False, limit: int = 100) -> pd.DataFrame:
         items = self.notif_service.list_notifications(unread_only=unread_only, limit=limit)

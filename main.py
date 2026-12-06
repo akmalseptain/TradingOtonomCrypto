@@ -34,6 +34,7 @@ from src.scanner.scanner import MarketScanner
 from src.scanner.watchlist import WatchlistManager
 from src.storage.database import Database
 from src.storage.repository import BaseRepository
+from src.tracker.forward_report import ForwardReportGenerator, parse_frozen_after_ts
 from src.tracker.report import SignalReportGenerator
 from src.tracker.signal_runner import SignalModeRunner
 
@@ -138,7 +139,23 @@ def build_parser() -> argparse.ArgumentParser:
     bt_parser.add_argument("--output-dir", default=None, help="Direktori output laporan")
 
     rep_parser = subparsers.add_parser(
-        "report", parents=[shared], help="Buat laporan performa sinyal"
+        "report", parents=[shared], help="Buat laporan performa sinyal atau forward test v3"
+    )
+    rep_parser.add_argument(
+        "--forward",
+        action="store_true",
+        help="Hasilkan laporan forward test v3 (bootstrap >= 10.000, CI 80/95%, verdict 3 tingkat)",
+    )
+    rep_parser.add_argument(
+        "--frozen-after",
+        default=None,
+        help="Override batas mulai forward (ISO-8601 UTC atau epoch detik; 0 = semua sinyal)",
+    )
+    rep_parser.add_argument(
+        "--resamples",
+        type=int,
+        default=10_000,
+        help="Jumlah resampel bootstrap untuk --forward (minimal 10000)",
     )
     rep_parser.add_argument("--output", default=None, help="Path file markdown output opsional")
 
@@ -385,6 +402,49 @@ def _handle_report(
     *,
     clock: Clock | None = None,
 ) -> int:
+    if getattr(args, "forward", False):
+        raw_frozen = getattr(args, "frozen_after", None)
+        try:
+            frozen_ts = parse_frozen_after_ts(raw_frozen) if raw_frozen is not None else None
+        except ValueError as exc:
+            print(f"[ERROR] Format --frozen-after tidak valid: {exc}", file=sys.stderr)
+            return 1
+
+        resamples = int(getattr(args, "resamples", 10_000))
+        if resamples < 10_000:
+            print("[ERROR] --resamples minimal 10000 sesuai Master Prompt v3.", file=sys.stderr)
+            return 1
+
+        fgen = ForwardReportGenerator(config, db, clock=clock)
+        out_path, report = fgen.generate(
+            output_path=getattr(args, "output", None),
+            frozen_after_ts=frozen_ts,
+            resamples=resamples,
+        )
+        print(
+            f"[OK] Laporan forward v3 tersimpan di {out_path} | "
+            f"Bootstrap: {report['bootstrap_resamples']:,} | "
+            f"Varian historis: {report['total_historical_variants_tested']}"
+        )
+        for sid, st in report["strategies"].items():
+            pf_val = st["profit_factor"]
+            pf_str = "inf" if pf_val == float("inf") else f"{pf_val:.3f}"
+            br = st["bootstrap_r"]
+            print(
+                f"  - [{sid}] {st['verdict']} | "
+                f"Trade: {st['resolved_trades']}/{st['minimum_required']} | "
+                f"Exp: {st['expectancy_r']:+.4f} R ({st['expectancy_pct']:+.3f}%) | "
+                f"PF: {pf_str} | MaxDD: {st['max_drawdown_pct']:.2f}% | "
+                f"P(Exp>0): {br['prob_positive'] * 100:.1f}% | "
+                f"CI80 low: {br['ci80_low']:+.4f} R"
+            )
+            if st["suspicious_flag"]:
+                print(
+                    f"    [PERINGATAN MENCURIGAKAN] [{sid}] "
+                    f"{'; '.join(st['suspicious_reasons'])} -> wajib audit look-ahead/leakage!"
+                )
+        return 0
+
     gen = SignalReportGenerator(config, db, clock=clock)
     out_path, metrics = gen.generate(output_path=getattr(args, "output", None))
     print(
