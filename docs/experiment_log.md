@@ -6,7 +6,7 @@ Sesuai Master Prompt v3 Bagian 2, dokumen ini mencatat **seluruh varian strategi
 - **Status bukti saat ini:** Seluruh angka di bawah adalah data **riset/validasi historis** (bukan forward test). Keputusan promosi ke `paper` hanya boleh memakai sinyal **forward baru (`>= 100` sinyal per strategi)** setelah parameter dibekukan.
 - **Peringatan Data Mining & Multiple Testing:**
   - Karena telah menguji `N = 43` konfigurasi pada data historis, ambang signifikansi p-value sederhana dengan koreksi **Bonferroni** untuk tingkat alpha `0.05` menyempit dari `0.05` menjadi `0.05 / 43 = 0.00116` (setara z-score `~3.25`).
-  - Estimasi penalti ekspektasi Sharpe maksimum akibat seleksi dari `N = 43` uji coba independen (pendekatan *Deflated Sharpe Ratio*, Bailey & Lopez de Prado): `E[max SR_0] ≈ sqrt(2 * ln(43)) * sqrt(1 / T_years)`. Untuk `T_years = 3`, noise seleksi semata bisa memunculkan Sharpe in-sample sekitar `~0.8-1.0` meski edge sejati nol.
+  - Estimasi penalti ekspektasi Sharpe maksimum akibat seleksi dari `N = 43` uji coba independen (pendekatan *Deflated Sharpe Ratio*, Bailey & Lopez de Prado): untuk `T_years = 3`, nilai harapan Sharpe maksimum acak di bawah hipotesis nol adalah `E[max SR_0] ~= 2.22 / sqrt(3) ~= 1.28` (aproksimasi Euler-Mascheroni; batas atas kasar `sqrt(2 * ln(43)) / sqrt(3) ~= 1.58`), sehingga noise seleksi semata dapat melampaui Sharpe historis (`1.01`) meski edge sejati nol.
   - Oleh karena itu, performa historis **tidak cukup** menjadi bukti edge; hanya hasil **forward test** dengan parameter beku yang sah dievaluasi pada Bagian 1.
 
 ---

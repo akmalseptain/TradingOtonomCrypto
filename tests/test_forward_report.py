@@ -488,3 +488,307 @@ def test_cli_report_forward_and_dashboard_provider_end_to_end(tmp_path: Path) ->
     assert dash_rep["strategies"]["three_phase_v2"]["resolved_trades"] == 1
     assert dash_rep["strategies"]["three_phase_v2"]["verdict"] == "BELUM SIGNIFIKAN"
     assert dash_rep["strategies"]["trend_breakout_v1"]["resolved_trades"] == 0
+
+    # CLI rejects malformed --frozen-after cleanly with rc == 1
+    rc_bad_ts = main(
+        ["--config", str(cfg_file), "report", "--forward", "--frozen-after", "not-a-timestamp"]
+    )
+    assert rc_bad_ts == 1
+
+
+def test_sparse_7d_cadence_healthy_strategy_not_falsely_flagged_suspicious(tmp_path: Path) -> None:
+    """Realistic 1-trade/7d cadence (~52/yr) must forward-fill flat days and pass LOLOS KE PAPER."""
+    cfg, _ = _make_portfolio_cfg(tmp_path, risk_pct=0.35)
+    db = Database(cfg.paths.db_path)
+    db.init_db()
+    frozen_ts = 1_800_000_000
+    clock = FixedClock(datetime.fromtimestamp(frozen_ts + 800 * 86_400, tz=UTC))
+    repo = SignalRepository(db, clock=clock)
+
+    # 104 trades spaced 7 days apart (38.5% TP at +11% / 61.5% SL at -4% -> PF ~1.45, healthy edge)
+    pattern = [True, False, False, True, False, False, True, False, True, False, False, True, False]
+    for i in range(104):
+        is_win = pattern[i % len(pattern)]
+        _insert_resolved_trade(
+            repo,
+            idx=i,
+            ts=frozen_ts + (i + 1) * 7 * 86_400,
+            strategy_id="trend_breakout_v1",
+            symbol="SOL/USDT",
+            touch=FirstTouch.TP if is_win else FirstTouch.SL,
+            risk_pct=4.0,
+            tp_pct=13.0,
+        )
+
+    rep = ForwardReportGenerator(cfg, db, clock=clock).compute_report(frozen_after_ts=frozen_ts)
+    tb = rep["strategies"]["trend_breakout_v1"]
+    assert 0.5 <= tb["sharpe_annualized"] <= 2.5, f"Inflated Sharpe: {tb['sharpe_annualized']}"
+    assert tb["suspicious_flag"] is False
+    assert tb["verdict"] == "LOLOS KE PAPER", f"Unexpected failures: {tb['failed_criteria']}"
+
+
+def test_causal_out_of_order_resolution_zero_lookahead_and_true_drawdown(tmp_path: Path) -> None:
+    """Overlapping trades resolving out of entry order must keep monotonic curve and true DD."""
+    # Part A: Two losing overlapping trades must NEVER fabricate a positive daily gain or Sharpe
+    cfg_a, _ = _make_portfolio_cfg(tmp_path / "ov_a", risk_pct=5.0)
+    db_a = Database(cfg_a.paths.db_path)
+    db_a.init_db()
+    t0 = 1_800_000_000
+    clock = FixedClock(datetime.fromtimestamp(t0 + 10 * 86_400, tz=UTC))
+    repo_a = SignalRepository(db_a, clock=clock)
+
+    # Signal A enters Day 1 (t0+86400), resolves Day 3 (+48h) as SL
+    sig_a = Signal(
+        fingerprint="tb:a",
+        ts=t0 + 86_400,
+        symbol="SOL/USDT",
+        ref_close=100.0,
+        entry=100.0,
+        stop=96.0,
+        tp1=112.0,
+        trailing_pct=5.0,
+        rr=3.0,
+        suggested_size=1.0,
+        reason={"btc_regime": "bullish"},
+        strategy_id="trend_breakout_v1",
+    )
+    id_a, _ = repo_a.save_signal(sig_a)
+    repo_a.save_outcome(
+        signal_id=id_a,
+        horizon="48h",
+        price=96.0,
+        return_pct=-4.0,
+        mfe_pct=0.0,
+        mae_pct=-4.0,
+        first_touch=FirstTouch.SL,
+        resolved_ts=t0 + 3 * 86_400,
+    )
+
+    # Signal B enters Day 1 (+1h), resolves Day 1 (+2h) as SL (BEFORE Signal A resolves!)
+    sig_b = Signal(
+        fingerprint="tb:b",
+        ts=t0 + 86_400 + 3600,
+        symbol="ETH/USDT",
+        ref_close=100.0,
+        entry=100.0,
+        stop=96.0,
+        tp1=112.0,
+        trailing_pct=5.0,
+        rr=3.0,
+        suggested_size=1.0,
+        reason={"btc_regime": "bullish"},
+        strategy_id="trend_breakout_v1",
+    )
+    id_b, _ = repo_a.save_signal(sig_b)
+    repo_a.save_outcome(
+        signal_id=id_b,
+        horizon="48h",
+        price=96.0,
+        return_pct=-4.0,
+        mfe_pct=0.0,
+        mae_pct=-4.0,
+        first_touch=FirstTouch.SL,
+        resolved_ts=t0 + 86_400 + 7200,
+    )
+
+    st_a = ForwardReportGenerator(cfg_a, db_a, clock=clock).compute_report(frozen_after_ts=t0)[
+        "strategies"
+    ]["trend_breakout_v1"]
+    eq_ts = [pt["ts"] for pt in st_a["equity_curve"]]
+    assert eq_ts == sorted(eq_ts), f"Non-monotonic equity_curve timestamps: {eq_ts}"
+    assert st_a["sharpe_annualized"] <= 0.0
+    # Both signals entered at equity=1000 before either resolved -> identical sizing, no look-ahead
+    # Each has notional=200 (20% exposure cap on 1000) * (-4.8%) = -9.60 -> final = 980.80
+    assert st_a["final_equity_usdt"] == pytest.approx(980.80, abs=0.05)
+
+    # Part B: 5 early SL hits resolving BEFORE 5 delayed TP hits must capture true drawdown!
+    cfg_b, _ = _make_portfolio_cfg(tmp_path / "ov_b", risk_pct=1.0)
+    db_b = Database(cfg_b.paths.db_path)
+    db_b.init_db()
+    repo_b = SignalRepository(db_b, clock=clock)
+    for k in range(5):
+        # Delayed TP: enters at t0 + 86400 + k*60, resolves +48h later
+        sa_id, _ = repo_b.save_signal(
+            Signal(
+                fingerprint=f"tb:tp-{k}",
+                ts=t0 + 86_400 + k * 60,
+                symbol=f"C{k}/USDT",
+                ref_close=100.0,
+                entry=100.0,
+                stop=96.0,
+                tp1=112.0,
+                trailing_pct=5.0,
+                rr=3.0,
+                suggested_size=1.0,
+                strategy_id="trend_breakout_v1",
+            )
+        )
+        repo_b.save_outcome(
+            signal_id=sa_id,
+            horizon="48h",
+            price=112.0,
+            return_pct=12.0,
+            mfe_pct=12.0,
+            mae_pct=0.0,
+            first_touch=FirstTouch.TP,
+            resolved_ts=t0 + 86_400 + k * 60 + 48 * 3600,
+        )
+        # Fast SL: enters 10m later, resolves 1h later (well before delayed TPs)
+        sb_id, _ = repo_b.save_signal(
+            Signal(
+                fingerprint=f"tb:sl-{k}",
+                ts=t0 + 86_400 + k * 60 + 600,
+                symbol=f"S{k}/USDT",
+                ref_close=100.0,
+                entry=100.0,
+                stop=96.0,
+                tp1=112.0,
+                trailing_pct=5.0,
+                rr=3.0,
+                suggested_size=1.0,
+                strategy_id="trend_breakout_v1",
+            )
+        )
+        repo_b.save_outcome(
+            signal_id=sb_id,
+            horizon="48h",
+            price=96.0,
+            return_pct=-4.0,
+            mfe_pct=0.0,
+            mae_pct=-4.0,
+            first_touch=FirstTouch.SL,
+            resolved_ts=t0 + 86_400 + k * 60 + 3600,
+        )
+
+    st_b = ForwardReportGenerator(cfg_b, db_b, clock=clock).compute_report(frozen_after_ts=t0)[
+        "strategies"
+    ]["trend_breakout_v1"]
+    # All 5 SLs realize before the 5 TPs: each SL loses ~0.96% (20% cap * 4.8%) -> ~4.8% real DD!
+    assert st_b["max_drawdown_pct"] >= 4.5
+
+
+def test_constant_return_sharpe_stability_and_day1_preservation(tmp_path: Path) -> None:
+    """Constant-return streaks must not explode Sharpe; Day 1 trade return must not be erased."""
+    t0 = 1_800_000_000
+    clock = FixedClock(datetime.fromtimestamp(t0 + 200 * 86_400, tz=UTC))
+
+    # Case 1: 30 consecutive identical wins -> zero variance -> finite Sharpe (not +6.7M!)
+    cfg1, _ = _make_portfolio_cfg(tmp_path / "all_wins")
+    db1 = Database(cfg1.paths.db_path)
+    db1.init_db()
+    r1 = SignalRepository(db1, clock=clock)
+    for i in range(30):
+        _insert_resolved_trade(
+            r1,
+            idx=i,
+            ts=t0 + (i + 1) * 86_400,
+            strategy_id="trend_breakout_v1",
+            symbol="SOL/USDT",
+            touch=FirstTouch.TP,
+            risk_pct=4.0,
+            tp_pct=10.0,
+        )
+    st1 = ForwardReportGenerator(cfg1, db1, clock=clock).compute_report(frozen_after_ts=t0)[
+        "strategies"
+    ]["trend_breakout_v1"]
+    assert abs(st1["sharpe_annualized"]) < 100.0
+    assert st1["suspicious_flag"] is True  # Caught by hit_rate > 70% & PF = inf
+
+    # Case 2: 3 trades (1 win Day 1, 2 losses Days 2-3) -> Day 1 win preserved, finite Sharpe
+    cfg2, _ = _make_portfolio_cfg(tmp_path / "three_tr")
+    db2 = Database(cfg2.paths.db_path)
+    db2.init_db()
+    r2 = SignalRepository(db2, clock=clock)
+    for i, touch in enumerate((FirstTouch.TP, FirstTouch.SL, FirstTouch.SL)):
+        _insert_resolved_trade(
+            r2,
+            idx=i,
+            ts=t0 + (i + 1) * 86_400,
+            strategy_id="trend_breakout_v1",
+            symbol="SOL/USDT",
+            touch=touch,
+            risk_pct=4.0,
+            tp_pct=10.0,
+        )
+    st2 = ForwardReportGenerator(cfg2, db2, clock=clock).compute_report(frozen_after_ts=t0)[
+        "strategies"
+    ]["trend_breakout_v1"]
+    assert abs(st2["sharpe_annualized"]) < 100.0
+
+
+def test_defensive_edge_cases_malformed_json_nonfinite_boundary_and_missing_yaml(
+    tmp_path: Path,
+) -> None:
+    """Malformed/non-dict reason_json, Inf rows, exact boundary, empty DB, and small-n DSR."""
+    with pytest.raises(ValueError, match="finite"):
+        parse_frozen_after_ts(float("inf"))
+    with pytest.raises(ValueError, match="finite"):
+        parse_frozen_after_ts(float("nan"))
+
+    # Small-n DSR satisfies Pearson inequality cleanly (no negative variance crash)
+    dsr_small = compute_deflated_sharpe([1.0, 1.0, -1.0, -1.0], num_trials=43)
+    assert 0.0 <= dsr_small["dsr_prob"] <= 1.0
+
+    cfg, _ = _make_portfolio_cfg(tmp_path)
+    db = Database(cfg.paths.db_path)
+    db.init_db()
+    t0 = 1_800_000_000
+    clock = FixedClock(datetime.fromtimestamp(t0 + 5 * 86_400, tz=UTC))
+
+    # Empty DB + missing frozen_params.yaml path succeeds cleanly
+    gen = ForwardReportGenerator(
+        cfg, db, clock=clock, frozen_params_path=tmp_path / "nonexistent.yaml"
+    )
+    empty_rep = gen.compute_report(frozen_after_ts=t0)
+    assert empty_rep["strategies"]["trend_breakout_v1"]["resolved_trades"] == 0
+    assert empty_rep["strategies"]["trend_breakout_v1"]["verdict"] == "BELUM SIGNIFIKAN"
+
+    # Insert corrupted reason_json ('{bad', '[]', 'null'), Inf entry, and exact boundary ts == t0
+    with db.transaction() as conn:
+        bad_rows = [
+            ("fp-bad-1", t0 + 100, "SOL/USDT", 100.0, 96.0, 108.0, 2.0, "{bad json"),
+            ("fp-bad-2", t0 + 200, "ETH/USDT", 100.0, 96.0, 108.0, 2.0, "[]"),
+            ("fp-bad-3", t0 + 300, "BTC/USDT", 100.0, 96.0, 108.0, 2.0, "null"),
+            ("fp-inf", t0 + 400, "ADA/USDT", 9e999, 96.0, 108.0, 2.0, "{}"),
+            ("fp-boundary", t0, "XRP/USDT", 100.0, 96.0, 108.0, 2.0, "{}"),
+        ]
+        for fp, ts, sym, entry, stop, tp1, rr, rjson in bad_rows:
+            cur = conn.execute(
+                """
+                INSERT INTO signals (
+                    fingerprint, ts, symbol, ref_close, entry, stop, tp1,
+                    trailing_pct, rr, size, reason_json, status, mode, strategy_id
+                )
+                VALUES (
+                    ?, ?, ?, 100.0, ?, ?, ?, 4.0, ?, 1.0, ?, 'new', 'signal', 'trend_breakout_v1'
+                );
+                """,
+                (fp, ts, sym, entry, stop, tp1, rr, rjson),
+            )
+            sid = int(cur.lastrowid or 0)
+            conn.execute(
+                """
+                INSERT INTO signal_outcomes (
+                    signal_id, horizon, price, return_pct, mfe_pct, mae_pct,
+                    first_touch, resolved_ts
+                )
+                VALUES (?, '48h', 108.0, 8.0, 8.0, 0.0, 'tp', ?);
+                """,
+                (sid, ts + 3600),
+            )
+
+    rep = gen.compute_report(frozen_after_ts=t0)
+    tb = rep["strategies"]["trend_breakout_v1"]
+    # Boundary ts == t0 excluded; Inf entry skipped; 3 bad-JSON rows parsed cleanly as 'unknown'
+    assert tb["pre_freeze_excluded_signals"] == 1
+    assert tb["resolved_trades"] == 3
+    assert tb["per_btc_regime"] == [
+        {
+            "regime": "unknown",
+            "count": 3,
+            "hit_rate_pct": 100.0,
+            "expectancy_r": pytest.approx(1.8),
+            "expectancy_pct": pytest.approx(7.2),
+            "total_pnl_usdt": pytest.approx(tb["final_equity_usdt"] - 1000.0, abs=0.02),
+        }
+    ]

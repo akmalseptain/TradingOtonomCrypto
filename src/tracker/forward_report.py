@@ -31,6 +31,8 @@ def parse_frozen_after_ts(value: str | int | float | None) -> int:
     if value is None:
         return 0
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(float(value)):
+            raise ValueError(f"Timestamp tidak finite: {value}")
         return max(0, int(value))
     text = str(value).strip()
     if not text:
@@ -126,14 +128,15 @@ def bootstrap_expectancy(
         boot_means[pos : pos + take] = arr[idx].mean(axis=1)
         pos += take
 
+    # Keep full float64 precision so tiny negative bounds never round up to 0.0 at gate checks.
     return {
         "resamples": float(eff_resamples),
-        "mean": round(float(np.mean(boot_means)), 6),
-        "prob_positive": round(float(np.mean(boot_means > 0.0)), 6),
-        "ci80_low": round(float(np.percentile(boot_means, 10.0)), 6),
-        "ci80_high": round(float(np.percentile(boot_means, 90.0)), 6),
-        "ci95_low": round(float(np.percentile(boot_means, 2.5)), 6),
-        "ci95_high": round(float(np.percentile(boot_means, 97.5)), 6),
+        "mean": float(np.mean(boot_means)),
+        "prob_positive": float(np.mean(boot_means > 0.0)),
+        "ci80_low": float(np.percentile(boot_means, 10.0)),
+        "ci80_high": float(np.percentile(boot_means, 90.0)),
+        "ci95_low": float(np.percentile(boot_means, 2.5)),
+        "ci95_high": float(np.percentile(boot_means, 97.5)),
     }
 
 
@@ -144,7 +147,8 @@ def compute_deflated_sharpe(
 ) -> dict[str, float]:
     """Compute per-trade Sharpe, expected max null Sharpe across N trials, and DSR probability.
 
-    Uses Bailey & Lopez de Prado (2014) Eq. 2 with Pearson kurtosis gamma_4 and stdlib NormalDist.
+    Uses Bailey & Lopez de Prado (2014) Eq. 2 with population-standardized Pearson kurtosis
+    gamma_4 (guaranteeing gamma_4 >= gamma_3^2 + 1) and stdlib NormalDist.
     """
     arr = np.asarray(list(values), dtype=np.float64)
     arr = arr[np.isfinite(arr)]
@@ -163,7 +167,8 @@ def compute_deflated_sharpe(
 
     mean_v = float(np.mean(arr))
     std_v = float(np.std(arr, ddof=1))
-    if not math.isfinite(std_v) or std_v <= 1e-12:
+    std_pop = float(np.std(arr, ddof=0))
+    if not math.isfinite(std_v) or std_v <= 1e-12 or std_pop <= 1e-12:
         return {
             "variants_tested": float(trials),
             "bonferroni_alpha": bonf_alpha,
@@ -173,9 +178,9 @@ def compute_deflated_sharpe(
         }
 
     sr_hat = mean_v / std_v
-    z = (arr - mean_v) / std_v
-    skew = float(np.mean(z**3))
-    pearson_kurt = float(np.mean(z**4))
+    z_pop = (arr - mean_v) / std_pop
+    skew = float(np.mean(z_pop**3))
+    pearson_kurt = float(np.mean(z_pop**4))
 
     if trials > 1:
         p1 = min(1.0 - 1e-12, max(1e-12, 1.0 - (1.0 / trials)))
@@ -183,7 +188,7 @@ def compute_deflated_sharpe(
         z_max = (1.0 - _EULER_MASCHERONI) * _STD_NORMAL.inv_cdf(
             p1
         ) + _EULER_MASCHERONI * _STD_NORMAL.inv_cdf(p2)
-        sr_null_max = z_max / math.sqrt(float(n))
+        sr_null_max = z_max / math.sqrt(float(n - 1))
     else:
         sr_null_max = 0.0
 
@@ -215,19 +220,43 @@ def _select_resolved_outcome(hmap: dict[str, dict[str, Any]]) -> dict[str, Any] 
     return None
 
 
-def _compute_annualized_sharpe(equity_curve: list[dict[str, Any]]) -> float:
-    """Compute annualized daily Sharpe (365d) from simulated equity curve, matching metrics.py."""
-    if len(equity_curve) < 2:
+def _compute_annualized_sharpe(
+    raw_equity_points: list[tuple[int, float]],
+    *,
+    starting_equity: float,
+) -> float:
+    """Compute calendar-day annualized Sharpe (365d) on unrounded forward-filled daily equity.
+
+    Anchors starting_equity one UTC day prior to the first resolved trade so Day 1's return
+    is preserved, and forward-fills flat non-trading calendar days to prevent sparse-trade
+    Sharpe inflation.
+    """
+    if len(raw_equity_points) < 2 or not math.isfinite(starting_equity) or starting_equity <= 0.0:
         return 0.0
-    df = pd.DataFrame(equity_curve)
+
+    first_ts = min(ts for ts, _ in raw_equity_points)
+    last_ts = max(ts for ts, _ in raw_equity_points)
+    if (last_ts // 86_400) == (first_ts // 86_400):
+        # All resolved trades occurred on a single UTC calendar day -> < 2 daily return points.
+        return 0.0
+
+    anchor_ts = ((first_ts // 86_400) - 1) * 86_400
+    pts = [(anchor_ts, float(starting_equity)), *raw_equity_points]
+    df = pd.DataFrame(pts, columns=["ts", "equity"])
     df["dt"] = pd.to_datetime(df["ts"], unit="s", utc=True)
-    daily_eq = df.set_index("dt")["equity"].resample("1D").last().dropna()
+    daily_eq = df.set_index("dt")["equity"].resample("1D").last().ffill()
     daily_rets = daily_eq.pct_change().dropna()
     if len(daily_rets) < 2:
         return 0.0
+
     mean_r = float(daily_rets.mean())
     std_r = float(daily_rets.std(ddof=1))
-    if not math.isfinite(std_r) or std_r <= 1e-12:
+    if (
+        not math.isfinite(mean_r)
+        or not math.isfinite(std_r)
+        or std_r <= 1e-9
+        or (abs(mean_r) > 0.0 and std_r <= 1e-9 * abs(mean_r))
+    ):
         return 0.0
     return round((mean_r / std_r) * math.sqrt(365.0), 3)
 
@@ -307,21 +336,7 @@ class ForwardReportGenerator:
         roundtrip_cost_pct = fee_rt_pct + slip_rt_pct
         risk_pct_cfg, max_exp_pct_cfg = self._risk_for_strategy(strategy_id)
 
-        trades: list[dict[str, Any]] = []
-        equity = float(self.config.starting_equity)
-        peak_equity = equity
-        equity_curve: list[dict[str, Any]] = []
-        if forward_signals:
-            equity_curve.append(
-                {
-                    "ts": int(forward_signals[0]["ts"]),
-                    "equity": round(equity, 4),
-                    "drawdown_pct": 0.0,
-                }
-            )
-
-        total_fee_usdt = 0.0
-        total_slip_usdt = 0.0
+        parsed_trades: list[dict[str, Any]] = []
         tp_first = 0
         sl_first = 0
         none_touch = 0
@@ -336,24 +351,103 @@ class ForwardReportGenerator:
             stop = float(sig["stop"])
             tp1 = float(sig["tp1"])
             rr = float(sig["rr"])
+            raw_ret_pct = float(resolved["return_pct"])
+            if not (
+                math.isfinite(entry)
+                and math.isfinite(stop)
+                and math.isfinite(tp1)
+                and math.isfinite(rr)
+                and math.isfinite(raw_ret_pct)
+            ):
+                continue
+
             risk_pct = ((entry - stop) / entry) * 100.0 if entry > 0 and stop < entry else 0.0
             touch = str(resolved.get("first_touch") or "none")
 
             if touch == "tp":
-                tp_first += 1
                 gross_pct = ((tp1 - entry) / entry) * 100.0 if entry > 0 and tp1 > entry else 0.0
                 if gross_pct <= 0 and risk_pct > 0 and rr > 0:
                     gross_pct = rr * risk_pct
             elif touch == "sl":
-                sl_first += 1
                 gross_pct = -risk_pct
             else:
-                none_touch += 1
-                gross_pct = float(resolved["return_pct"])
+                gross_pct = raw_ret_pct
 
             net_pct = gross_pct - roundtrip_cost_pct
             net_r = (net_pct / risk_pct) if risk_pct > 0 else 0.0
+            if not (math.isfinite(gross_pct) and math.isfinite(net_pct) and math.isfinite(net_r)):
+                continue
 
+            if touch == "tp":
+                tp_first += 1
+            elif touch == "sl":
+                sl_first += 1
+            else:
+                none_touch += 1
+
+            reason = sig.get("reason")
+            if not isinstance(reason, dict):
+                try:
+                    parsed_reason = json.loads(str(sig.get("reason_json") or "{}"))
+                except (TypeError, json.JSONDecodeError):
+                    parsed_reason = {}
+                reason = parsed_reason if isinstance(parsed_reason, dict) else {}
+            btc_regime = str(reason.get("btc_regime") or "unknown").lower()
+            if btc_regime not in {"bullish", "bearish", "unknown"}:
+                btc_regime = "unknown"
+
+            sig_ts = int(sig["ts"])
+            raw_res_ts = int(resolved.get("resolved_ts") or sig_ts)
+            res_ts = max(sig_ts, raw_res_ts)
+            parsed_trades.append(
+                {
+                    "signal_id": sig_id,
+                    "signal_ts": sig_ts,
+                    "resolved_ts": res_ts,
+                    "symbol": str(sig["symbol"]),
+                    "first_touch": touch,
+                    "risk_pct": risk_pct,
+                    "gross_pct": gross_pct,
+                    "net_pct": net_pct,
+                    "net_r": net_r,
+                    "pnl_net_usdt": 0.0,
+                    "fee_usdt": 0.0,
+                    "slip_usdt": 0.0,
+                    "btc_regime": btc_regime,
+                    "frozen_config_hash": str(sig.get("frozen_config_hash") or ""),
+                }
+            )
+
+        # Causal event simulation: EXIT (0) settles before ENTRY (1) at equal timestamps,
+        # so every trade is sized strictly off equity realized at resolved_ts <= signal_ts,
+        # and equity_curve / drawdown strictly follow monotonic resolved_ts order.
+        equity = float(self.config.starting_equity)
+        peak_equity = equity
+        equity_curve: list[dict[str, Any]] = []
+        raw_equity_points: list[tuple[int, float]] = []
+        total_fee_usdt = 0.0
+        total_slip_usdt = 0.0
+
+        if parsed_trades:
+            first_entry_ts = min(int(t["signal_ts"]) for t in parsed_trades)
+            equity_curve.append(
+                {
+                    "ts": first_entry_ts,
+                    "equity": round(equity, 4),
+                    "drawdown_pct": 0.0,
+                }
+            )
+
+        events: list[tuple[int, int, int, int]] = []
+        for idx, tr in enumerate(parsed_trades):
+            events.append((int(tr["signal_ts"]), 1, int(tr["signal_id"]), idx))
+            events.append((int(tr["resolved_ts"]), 0, int(tr["signal_id"]), idx))
+        events.sort(key=lambda ev: (ev[0], ev[1], ev[2]))
+
+        def _size_trade(tr: dict[str, Any]) -> None:
+            if tr.get("_sized"):
+                return
+            risk_pct = float(tr["risk_pct"])
             if risk_pct > 0 and equity > 0:
                 risk_budget = equity * (risk_pct_cfg / 100.0)
                 notional_risk = risk_budget / (risk_pct / 100.0)
@@ -361,52 +455,35 @@ class ForwardReportGenerator:
                 notional = min(notional_risk, notional_cap)
             else:
                 notional = 0.0
+            tr["pnl_net_usdt"] = notional * (float(tr["net_pct"]) / 100.0)
+            tr["fee_usdt"] = notional * (fee_rt_pct / 100.0)
+            tr["slip_usdt"] = notional * (slip_rt_pct / 100.0)
+            tr["_sized"] = True
 
-            pnl_net_usdt = notional * (net_pct / 100.0)
-            fee_usdt = notional * (fee_rt_pct / 100.0)
-            slip_usdt = notional * (slip_rt_pct / 100.0)
-            total_fee_usdt += fee_usdt
-            total_slip_usdt += slip_usdt
-
-            equity = max(0.0, equity + pnl_net_usdt)
-            peak_equity = max(peak_equity, equity)
-            dd_pct = ((peak_equity - equity) / peak_equity) * 100.0 if peak_equity > 0 else 0.0
-
-            reason = sig.get("reason")
-            if not isinstance(reason, dict):
-                try:
-                    reason = json.loads(str(sig.get("reason_json") or "{}"))
-                except json.JSONDecodeError:
-                    reason = {}
-            btc_regime = str(reason.get("btc_regime") or "unknown").lower()
-            if btc_regime not in {"bullish", "bearish", "unknown"}:
-                btc_regime = "unknown"
-
-            res_ts = int(resolved.get("resolved_ts") or sig["ts"])
-            trades.append(
-                {
-                    "signal_id": sig_id,
-                    "signal_ts": int(sig["ts"]),
-                    "resolved_ts": res_ts,
-                    "symbol": str(sig["symbol"]),
-                    "first_touch": touch,
-                    "gross_pct": gross_pct,
-                    "net_pct": net_pct,
-                    "net_r": net_r,
-                    "pnl_net_usdt": pnl_net_usdt,
-                    "fee_usdt": fee_usdt,
-                    "slip_usdt": slip_usdt,
-                    "btc_regime": btc_regime,
-                    "frozen_config_hash": str(sig.get("frozen_config_hash") or ""),
-                }
-            )
-            equity_curve.append(
-                {
-                    "ts": res_ts,
-                    "equity": round(equity, 4),
-                    "drawdown_pct": round(dd_pct, 4),
-                }
-            )
+        trades: list[dict[str, Any]] = []
+        for _ev_ts, ev_kind, _sig_id, idx in events:
+            tr = parsed_trades[idx]
+            if ev_kind == 1:
+                # ENTRY: compute notional strictly from already-realized equity.
+                _size_trade(tr)
+            else:
+                # EXIT: ensure sized if signal_ts == resolved_ts, then realize PnL monotonically.
+                _size_trade(tr)
+                total_fee_usdt += float(tr["fee_usdt"])
+                total_slip_usdt += float(tr["slip_usdt"])
+                equity = max(0.0, equity + float(tr["pnl_net_usdt"]))
+                peak_equity = max(peak_equity, equity)
+                dd_pct = ((peak_equity - equity) / peak_equity) * 100.0 if peak_equity > 0 else 0.0
+                res_ts = int(tr["resolved_ts"])
+                raw_equity_points.append((res_ts, equity))
+                equity_curve.append(
+                    {
+                        "ts": res_ts,
+                        "equity": round(equity, 4),
+                        "drawdown_pct": round(dd_pct, 4),
+                    }
+                )
+                trades.append(tr)
 
         resolved_count = len(trades)
         touch_total = tp_first + sl_first
@@ -436,7 +513,9 @@ class ForwardReportGenerator:
             if self.config.starting_equity > 0
             else 0.0
         )
-        sharpe_annualized = _compute_annualized_sharpe(equity_curve)
+        sharpe_annualized = _compute_annualized_sharpe(
+            raw_equity_points, starting_equity=float(self.config.starting_equity)
+        )
 
         boot_r = bootstrap_expectancy(net_r_list, resamples=resamples, seed=seed)
         boot_pct = bootstrap_expectancy(net_pct_list, resamples=resamples, seed=seed)
