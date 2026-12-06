@@ -30,10 +30,15 @@
   - `tests/test_dashboard.py`: uji isolasi per strategi, resolusi timeframe, `downtime_gaps`, batas nol secret/LLM, dan perintah `STOP`/`RESUME` mode signal
 
 ## Langkah 4: Laporan Forward Test Evidence-First (`report --forward`) & Bootstrap >= 10.000
-- **Branch:** `feature/forward-report-bootstrap`
-- **Status:** Dalam verifikasi, audit Analyst kuantitatif, & review independen
+- **Branch:** `feature/forward-report-bootstrap` -> **MERGED ke `main`**
+- **Status:** SELESAI (Quantitative Analyst Putaran 2: `ANALYST VERDICT: APPROVE`; Review Independen Putaran 2: `VERDICT: APPROVE`; `ruff` bersih; `pytest`: 109 lulus)
 - **Artefak:**
-  - `src/tracker/forward_report.py`: `ForwardReportGenerator`, `bootstrap_expectancy` (>= 10.000 resampel deterministik, `P(exp > 0)`, CI 80% & 95%), `compute_deflated_sharpe` (N=43 + Bonferroni), uji ex-top-3, konsistensi 4 jendela waktu, breakdown per koin & per rezim BTC, biaya nyata (fee, slippage, biaya API LLM dari `llm_decisions`), guard hasil mencurigakan (`hit_rate > 70%` / `PF > 3` / `Sharpe > 3`), dan verdict 3 tingkat ketat (`BELUM SIGNIFIKAN` / `TIDAK LOLOS` / `LOLOS KE PAPER`)
+  - `src/tracker/forward_report.py`: `ForwardReportGenerator`, `bootstrap_expectancy` (>= 10.000 resampel deterministik, full float64 precision, `P(exp > 0)`, CI 80% & 95%), `compute_deflated_sharpe` (N=43, standardisasi populasi `ddof=0`, Bonferroni), simulasi timeline event ENTRY/EXIT kausal tanpa look-ahead, Sharpe kalender forward-filled dengan baseline pra-Hari-1, uji ex-top-3, konsistensi 4 jendela waktu, breakdown per koin & per rezim BTC, biaya nyata (fee, slippage, biaya API LLM dari `llm_decisions` tanpa impor `src.llm`), guard hasil mencurigakan (`hit_rate > 70%` / `PF > 3` / `Sharpe > 3`), dan verdict 3 tingkat ketat (`BELUM SIGNIFIKAN` / `TIDAK LOLOS` / `LOLOS KE PAPER`)
   - `main.py`: subperintah `python main.py report --forward [--frozen-after ...] [--resamples 10000] [--output reports/forward_report.md]`
   - `src/dashboard/queries.py` & `src/dashboard/app.py`: halaman baru **Forward Test (v3)** read-only di dashboard lokal
-  - `tests/test_forward_report.py`: uji matematika bootstrap/DSR, filter pra-beku, semua 3 tier verdict, tiap kriteria gagal Bagian 1, guard hasil mencurigakan, CLI, dan dashboard provider
+  - `tests/test_forward_report.py`: 9 suite test komprehensif (matematika bootstrap/DSR, filter pra-beku, 3 tier verdict, tiap kriteria gagal Bagian 1, cadensi 7-hari, overlap out-of-order, stabilitas Sharpe, proteksi JSON/non-finite, CLI, dashboard provider)
+
+## Status Langkah 5-7 (Ditahan Sesuai Aturan Master Prompt v3)
+- **Langkah 5 (`mode: paper` minimal 4 minggu):** BELUM DIMULAI. Hanya boleh diaktifkan setelah salah satu strategi mencapai `>= 100` trade forward baru dan mendapat kesimpulan `LOLOS KE PAPER` dari `python main.py report --forward`.
+- **Langkah 6 (`mode: live`):** NONAKTIF (`live_enabled: false`). Hanya dikerjakan atas persetujuan eksplisit pengguna setelah paper lolos.
+- **Langkah 7 (`src/llm/`):** NONAKTIF DEFAULT (`llm.enabled: false`).
