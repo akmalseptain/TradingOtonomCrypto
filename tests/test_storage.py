@@ -27,6 +27,7 @@ _EXPECTED_TABLES = {
     "commands",
     "errors",
     "llm_decisions",
+    "downtime_gaps",
 }
 
 
@@ -47,11 +48,17 @@ def test_database_wal_tables_and_idempotent_migrations(tmp_path: Path) -> None:
         tables = {str(r["name"]) for r in rows}
         assert _EXPECTED_TABLES.issubset(tables)
 
+        sig_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(signals);").fetchall()}
+        assert {"strategy_id", "frozen_config_hash"}.issubset(sig_cols)
+        pos_cols = {
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(positions);").fetchall()
+        }
+        assert "strategy_id" in pos_cols
+
     repo = BaseRepository(db)
     migrations = repo.get_applied_migrations()
-    assert len(migrations) == 2
-    assert migrations[0][0] == 1
-    assert migrations[1][0] == 2
+    assert len(migrations) == 3
+    assert [m[0] for m in migrations] == [1, 2, 3]
     assert repo.get_state("status") == "RUNNING"
 
 
@@ -79,6 +86,19 @@ def test_repository_state_errors_and_commands(tmp_path: Path) -> None:
 
     repo.update_command_status(cmd_id, "done")
     assert repo.fetch_pending_commands() == []
+
+    gap_id = repo.record_downtime_gap(
+        detected_ts=1_796_550_000,
+        prev_ts=1_796_540_000,
+        gap_sec=10_000,
+        mode="signal",
+        note="laptop sleep test",
+    )
+    assert gap_id > 0
+    gaps = repo.list_downtime_gaps(limit=10)
+    assert len(gaps) == 1
+    assert gaps[0]["gap_sec"] == 10_000
+    assert gaps[0]["mode"] == "signal"
 
 
 def test_schema_constraints_enforced(tmp_path: Path) -> None:

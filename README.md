@@ -31,10 +31,10 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Salin file konfigurasi contoh sebelum menjalankan bot:
+Salin file konfigurasi contoh sebelum menjalankan bot (gunakan `config.portfolio.example.yaml` untuk portofolio forward test v3 `three_phase_v2` + `trend_breakout_v1`; panduan lengkap Fedora & `git clone` private GitHub tersedia di [docs/fedora_setup.md](docs/fedora_setup.md)):
 
 ```bash
-cp config.example.yaml config.yaml
+cp config.portfolio.example.yaml config.yaml
 cp .env.example .env
 ```
 

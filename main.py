@@ -320,15 +320,16 @@ def _handle_signal(
 
     if getattr(args, "once", False):
         res = runner.run_once()
+        gap_msg = f" | Gap: {res.gap_detected_sec}s" if res.gap_detected_sec else ""
         print(
             f"[OK] Siklus sinyal selesai | Watchlist: {res.watchlist_size} | "
             f"Sinyal baru: {len(res.signals_generated)} | "
-            f"Outcome terselesaikan: {res.outcomes_resolved} | Halted: {res.halted}"
+            f"Outcome terselesaikan: {res.outcomes_resolved}{gap_msg} | Halted: {res.halted}"
         )
         for sig in res.signals_generated:
             print(
-                f"  - SINYAL {sig.symbol}: entry={sig.entry:.6g}, stop={sig.stop:.6g}, "
-                f"tp1={sig.tp1:.6g}, rr={sig.rr:.2f}"
+                f"  - SINYAL [{sig.strategy_id}] {sig.symbol}: entry={sig.entry:.6g}, "
+                f"stop={sig.stop:.6g}, tp1={sig.tp1:.6g}, rr={sig.rr:.2f}"
             )
         return 0
 
@@ -343,17 +344,21 @@ def _handle_signal(
             curr_wall = runner.clock.now_ts()
             curr_mono = runner.clock.monotonic()
             jump = detect_clock_jump(state["prev_wall"], state["prev_mono"], curr_wall, curr_mono)
+            mono_jump: float | None = None
             if jump is not None:
                 logger.warning("Terdeteksi lompatan jam/sleep sebesar %.1f detik.", jump)
+                if jump > 0:
+                    mono_jump = jump
             state["prev_wall"] = curr_wall
             state["prev_mono"] = curr_mono
 
-            res = runner.run_once()
+            res = runner.run_once(monotonic_jump_sec=mono_jump)
             logger.info(
-                "Siklus signal: watchlist=%d sinyal_baru=%d outcomes=%d",
+                "Siklus signal: watchlist=%d sinyal_baru=%d outcomes=%d gap=%s",
                 res.watchlist_size,
                 len(res.signals_generated),
                 res.outcomes_resolved,
+                res.gap_detected_sec,
             )
 
         def _shutdown_handler(signum: int, _frame: Any) -> None:

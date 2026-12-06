@@ -95,3 +95,35 @@ class BaseRepository:
                 "UPDATE commands SET status = ? WHERE id = ?;",
                 (status, command_id),
             )
+
+    def record_downtime_gap(
+        self,
+        *,
+        detected_ts: int,
+        prev_ts: int,
+        gap_sec: int,
+        mode: str,
+        note: str = "",
+    ) -> int:
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO downtime_gaps (detected_ts, prev_ts, gap_sec, mode, note)
+                VALUES (?, ?, ?, ?, ?);
+                """,
+                (int(detected_ts), int(prev_ts), int(gap_sec), str(mode), str(note)),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def list_downtime_gaps(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, detected_ts, prev_ts, gap_sec, mode, note
+                FROM downtime_gaps
+                ORDER BY detected_ts DESC, id DESC
+                LIMIT ?;
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]

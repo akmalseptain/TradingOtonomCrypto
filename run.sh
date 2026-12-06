@@ -10,8 +10,16 @@ if [[ ! -x "$VENV_PYTHON" ]]; then
   exit 1
 fi
 
-if [[ ! -f "$SCRIPT_DIR/config.yaml" && -f "$SCRIPT_DIR/config.example.yaml" ]]; then
-  echo "Error: config.yaml belum dibuat. Salin config.example.yaml menjadi config.yaml terlebih dahulu." >&2
+HAS_CUSTOM_CONFIG=0
+for arg in "$@"; do
+  if [[ "$arg" == "--config" || "$arg" == --config=* ]]; then
+    HAS_CUSTOM_CONFIG=1
+    break
+  fi
+done
+
+if [[ "$HAS_CUSTOM_CONFIG" -eq 0 && ! -f "$SCRIPT_DIR/config.yaml" && -f "$SCRIPT_DIR/config.example.yaml" ]]; then
+  echo "Error: config.yaml belum dibuat. Salin config.portfolio.example.yaml (atau config.example.yaml) menjadi config.yaml terlebih dahulu." >&2
   exit 1
 fi
 

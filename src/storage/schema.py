@@ -190,7 +190,27 @@ CREATE INDEX IF NOT EXISTS idx_llm_decisions_signal_id ON llm_decisions (signal_
 CREATE INDEX IF NOT EXISTS idx_llm_decisions_model ON llm_decisions (provider, model, role);
 """
 
+_PORTFOLIO_AND_GAPS_SQL = """
+ALTER TABLE signals ADD COLUMN strategy_id TEXT NOT NULL DEFAULT 'three_phase';
+ALTER TABLE signals ADD COLUMN frozen_config_hash TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_signals_strategy_ts ON signals (strategy_id, ts);
+
+ALTER TABLE positions ADD COLUMN strategy_id TEXT NOT NULL DEFAULT 'three_phase';
+CREATE INDEX IF NOT EXISTS idx_positions_strategy_status ON positions (strategy_id, status);
+
+CREATE TABLE IF NOT EXISTS downtime_gaps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    detected_ts INTEGER NOT NULL,
+    prev_ts INTEGER NOT NULL,
+    gap_sec INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_downtime_gaps_ts ON downtime_gaps (detected_ts);
+"""
+
 MIGRATIONS: list[tuple[int, str, str]] = [
     (1, "initial_schema", _INITIAL_SCHEMA_SQL),
     (2, "add_llm_decisions", _LLM_DECISIONS_SQL),
+    (3, "add_portfolio_strategy_and_gaps", _PORTFOLIO_AND_GAPS_SQL),
 ]
