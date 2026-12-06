@@ -25,4 +25,4 @@ Sesuai Master Prompt v3 Bagian 2, setiap perubahan pada engine backtest, modul r
      - Menambahkan paritas exit `donchian_exit` saat `exit.donchian_exit_len >= 2` (setelah Priority 1 SL konservatif, menonaktifkan Priority 2-5 secara eksplisit persis seperti `BacktestEngine`).
      - Memperbesar lookback backfill `recover_from_downtime()` menjadi `max(25, donchian_exit_len + 5)` bar agar `donchian_low_prior` selalu terisi saat pemulihan gap/sleep.
 - **Test Baru:** `tests/test_trend_breakout.py` (anti-lookahead penuh tanpa pre-slicing, batas candle 4h/1d, SL-mengalahkan-Donchian pada candle sama di `BacktestEngine` dan `PositionManager`, regresi IEEE-754 `sl_min_pct=2.0`, `regime_slope_bearish`, `regime_df=None`, self-exemption BTC, serta validasi ketat config & `validation.py`).
-- **Status Review Independen:** Putaran 1 (`49487e1`) REJECT (B1-B4 ditemukan); seluruh temuan B1-B4 telah diperbaiki dan diajukan ulang untuk Review Putaran 2.
+- **Status Review Independen:** Putaran 1 (`49487e1`) REJECT (B1-B4 ditemukan); Putaran 2 (`460b438`) **VERDICT: APPROVE** oleh Reviewer independen (92 test lulus, ruff bersih, nol look-ahead/kebocoran data).
