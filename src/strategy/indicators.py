@@ -40,11 +40,47 @@ def rolling_volume_mean_prior(volume: pd.Series, window: int = 20) -> pd.Series:
     return volume.astype("float64").rolling(window=window, min_periods=window).mean().shift(1)
 
 
+def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    """Compute strictly causal Wilder-style Average True Range."""
+    if period < 1:
+        raise ValueError(f"ATR period harus >= 1, dapat {period}")
+    if df is None or len(df) == 0:
+        return pd.Series(dtype="float64")
+    high = df["high"].astype("float64")
+    low = df["low"].astype("float64")
+    prev_close = df["close"].astype("float64").shift(1)
+    tr = pd.concat(
+        [
+            high - low,
+            (high - prev_close).abs(),
+            (low - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    return tr.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+
+
+def donchian_high_prior(high: pd.Series, window: int) -> pd.Series:
+    """Compute rolling highest high over strictly prior bars (.shift(1))."""
+    if window < 1:
+        raise ValueError(f"Donchian window harus >= 1, dapat {window}")
+    return high.astype("float64").rolling(window=window, min_periods=window).max().shift(1)
+
+
+def donchian_low_prior(low: pd.Series, window: int) -> pd.Series:
+    """Compute rolling lowest low over strictly prior bars (.shift(1))."""
+    if window < 1:
+        raise ValueError(f"Donchian window harus >= 1, dapat {window}")
+    return low.astype("float64").rolling(window=window, min_periods=window).min().shift(1)
+
+
 def align_confirm_timeframe(
     signal_df: pd.DataFrame,
     confirm_df: pd.DataFrame,
     tf_signal: str,
     tf_confirm: str,
+    *,
+    rs_bars: int = 14,
 ) -> pd.DataFrame:
     """Align higher-timeframe closed candles onto signal_df without lookahead bias.
 
@@ -57,6 +93,8 @@ def align_confirm_timeframe(
                 "timestamp",
                 "confirm_close",
                 "confirm_ema21",
+                "confirm_ema50",
+                "confirm_ret",
                 "confirm_volume",
                 "confirm_vol_avg20",
                 "confirm_is_red",
@@ -78,22 +116,26 @@ def align_confirm_timeframe(
         out = sig_work.sort_values("_orig_pos").reset_index(drop=True)
         out["confirm_close"] = float("nan")
         out["confirm_ema21"] = float("nan")
+        out["confirm_ema50"] = float("nan")
+        out["confirm_ret"] = float("nan")
         out["confirm_volume"] = float("nan")
         out["confirm_vol_avg20"] = float("nan")
         out["confirm_is_red"] = False
         return out.drop(columns=["_orig_pos", "sig_close_ts"])
 
     conf_sorted = confirm_df.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
+    conf_close = conf_sorted["close"].astype("float64")
+    ret_period = max(1, int(rs_bars))
     conf_features = pd.DataFrame(
         {
             "conf_close_ts": conf_sorted["timestamp"].astype("int64") + tf_conf_ms,
-            "confirm_close": conf_sorted["close"].astype("float64"),
-            "confirm_ema21": ema(conf_sorted["close"], 21),
+            "confirm_close": conf_close,
+            "confirm_ema21": ema(conf_close, 21),
+            "confirm_ema50": ema(conf_close, 50),
+            "confirm_ret": conf_close.pct_change(ret_period),
             "confirm_volume": conf_sorted["volume"].astype("float64"),
             "confirm_vol_avg20": rolling_volume_mean_prior(conf_sorted["volume"], 20),
-            "confirm_is_red": (
-                conf_sorted["close"].astype("float64") < conf_sorted["open"].astype("float64")
-            ),
+            "confirm_is_red": (conf_close < conf_sorted["open"].astype("float64")),
         }
     ).sort_values("conf_close_ts", kind="mergesort")
 
@@ -106,3 +148,72 @@ def align_confirm_timeframe(
     )
     merged = merged.sort_values("_orig_pos").reset_index(drop=True)
     return merged.drop(columns=["_orig_pos", "sig_close_ts", "conf_close_ts"])
+
+
+def align_regime_timeframe(
+    signal_df: pd.DataFrame,
+    regime_df: pd.DataFrame | None,
+    tf_signal: str,
+    tf_regime: str,
+    *,
+    slope_bars: int = 5,
+    rs_bars: int = 14,
+) -> pd.DataFrame:
+    """Align closed market-regime benchmark candles (e.g. BTC 1d) onto signal_df causally."""
+    if signal_df is None or len(signal_df) == 0:
+        return pd.DataFrame(
+            columns=[
+                "timestamp",
+                "regime_close",
+                "regime_ema21",
+                "regime_ema50",
+                "regime_ema50_prev",
+                "regime_ret",
+            ]
+        )
+
+    tf_sig_ms = parse_timeframe_seconds(tf_signal) * 1000
+    tf_reg_ms = parse_timeframe_seconds(tf_regime) * 1000
+
+    sig_work = pd.DataFrame(
+        {
+            "_orig_pos": range(len(signal_df)),
+            "timestamp": signal_df["timestamp"].astype("int64").to_numpy(),
+            "sig_close_ts": signal_df["timestamp"].astype("int64").to_numpy() + tf_sig_ms,
+        }
+    ).sort_values("sig_close_ts", kind="mergesort")
+
+    if regime_df is None or len(regime_df) == 0:
+        out = sig_work.sort_values("_orig_pos").reset_index(drop=True)
+        out["regime_close"] = float("nan")
+        out["regime_ema21"] = float("nan")
+        out["regime_ema50"] = float("nan")
+        out["regime_ema50_prev"] = float("nan")
+        out["regime_ret"] = float("nan")
+        return out.drop(columns=["_orig_pos", "sig_close_ts"])
+
+    reg_sorted = regime_df.sort_values("timestamp", kind="mergesort").reset_index(drop=True)
+    reg_close = reg_sorted["close"].astype("float64")
+    reg_e50 = ema(reg_close, 50)
+    shift_n = max(1, int(slope_bars))
+    ret_n = max(1, int(rs_bars))
+    reg_features = pd.DataFrame(
+        {
+            "reg_close_ts": reg_sorted["timestamp"].astype("int64") + tf_reg_ms,
+            "regime_close": reg_close,
+            "regime_ema21": ema(reg_close, 21),
+            "regime_ema50": reg_e50,
+            "regime_ema50_prev": reg_e50.shift(shift_n),
+            "regime_ret": reg_close.pct_change(ret_n),
+        }
+    ).sort_values("reg_close_ts", kind="mergesort")
+
+    merged = pd.merge_asof(
+        sig_work,
+        reg_features,
+        left_on="sig_close_ts",
+        right_on="reg_close_ts",
+        direction="backward",
+    )
+    merged = merged.sort_values("_orig_pos").reset_index(drop=True)
+    return merged.drop(columns=["_orig_pos", "sig_close_ts", "reg_close_ts"])

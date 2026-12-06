@@ -25,6 +25,7 @@ class StrategyContext:
     in_sl_cooldown: bool = False
     next_open_price: float | None = None
     market_info: MarketInfo | None = None
+    regime_df: pd.DataFrame | None = None
 
 
 class Strategy(ABC):

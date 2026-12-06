@@ -36,6 +36,9 @@ class ScannerConfig:
     leveraged_safe_whitelist: tuple[str, ...]
 
 
+_ALLOWED_STRATEGY_NAMES = frozenset({"three_phase", "trend_breakout"})
+
+
 @dataclass(frozen=True)
 class StrategyConfig:
     tf_signal: str
@@ -48,6 +51,14 @@ class StrategyConfig:
     trend_filter: TrendFilter
     max_24h_gain_pct: float
     cooldown_after_sl_hours: float
+    name: str = "three_phase"
+    entry_len: int = 30
+    atr_sl_mult: float = 2.5
+    sl_min_pct: float = 0.0
+    regime_symbol: str = ""
+    regime_tf: str = "1d"
+    regime_slope_bars: int = 0
+    rs_lookback_bars: int = 0
 
 
 @dataclass(frozen=True)
@@ -59,6 +70,7 @@ class ExitConfig:
     time_stop_hours: float
     time_stop_min_gain_pct: float
     emergency_vol_x: float
+    donchian_exit_len: int = 0
 
 
 @dataclass(frozen=True)
@@ -166,8 +178,15 @@ class BotConfig:
     llm: LLMConfig = field(default_factory=LLMConfig)
 
 
-def _reject_unknown_keys(section_name: str, data: dict[str, Any], expected_keys: set[str]) -> None:
-    unknown = set(data.keys()) - expected_keys
+def _reject_unknown_keys(
+    section_name: str,
+    data: dict[str, Any],
+    expected_keys: set[str],
+    *,
+    optional_keys: set[str] | None = None,
+) -> None:
+    allowed = expected_keys | (optional_keys or set())
+    unknown = set(data.keys()) - allowed
     if unknown:
         keys_str = ", ".join(sorted(unknown))
         raise ConfigError(f"Key tidak dikenal di '{section_name}': {keys_str}")
@@ -384,7 +403,23 @@ def load_config(
             "max_24h_gain_pct",
             "cooldown_after_sl_hours",
         },
+        optional_keys={
+            "name",
+            "entry_len",
+            "atr_sl_mult",
+            "sl_min_pct",
+            "regime_symbol",
+            "regime_tf",
+            "regime_slope_bars",
+            "rs_lookback_bars",
+        },
     )
+    strat_name = str(strategy_raw.get("name", "three_phase")).strip().lower()
+    if strat_name not in _ALLOWED_STRATEGY_NAMES:
+        raise ConfigError(
+            f"strategy.name tidak valid: {strat_name}. Pilih: {sorted(_ALLOWED_STRATEGY_NAMES)}"
+        )
+
     tf_signal = _as_non_empty_str(strategy_raw["tf_signal"], "strategy.tf_signal")
     tf_confirm = _as_non_empty_str(strategy_raw["tf_confirm"], "strategy.tf_confirm")
     try:
@@ -396,6 +431,13 @@ def load_config(
         raise ConfigError(
             f"strategy.tf_signal ({tf_signal}) harus lebih kecil dari tf_confirm ({tf_confirm})"
         )
+
+    regime_symbol = str(strategy_raw.get("regime_symbol", "") or "").strip().upper()
+    regime_tf = _as_non_empty_str(strategy_raw.get("regime_tf", "1d"), "strategy.regime_tf")
+    try:
+        parse_timeframe_seconds(regime_tf)
+    except ValueError as exc:
+        raise ConfigError(f"strategy.regime_tf tidak valid: {exc}") from exc
 
     pullback_min = _as_float(strategy_raw["pullback_min"], "strategy.pullback_min", gt=0.0, le=0.95)
     pullback_max = _as_float(strategy_raw["pullback_max"], "strategy.pullback_max", gt=0.0, le=0.99)
@@ -419,6 +461,7 @@ def load_config(
             "strategy.max_24h_gain_pct tidak boleh lebih kecil dari scanner.min_change_24h_pct"
         )
 
+    sl_min_pct = _as_float(strategy_raw.get("sl_min_pct", 0.0), "strategy.sl_min_pct", ge=0.0)
     strategy_cfg = StrategyConfig(
         tf_signal=tf_signal,
         tf_confirm=tf_confirm,
@@ -433,6 +476,20 @@ def load_config(
         max_24h_gain_pct=max_24h_gain_pct,
         cooldown_after_sl_hours=_as_float(
             strategy_raw["cooldown_after_sl_hours"], "strategy.cooldown_after_sl_hours", ge=0.0
+        ),
+        name=strat_name,
+        entry_len=_as_int(strategy_raw.get("entry_len", 30), "strategy.entry_len", min_val=5),
+        atr_sl_mult=_as_float(
+            strategy_raw.get("atr_sl_mult", 2.5), "strategy.atr_sl_mult", gt=0.0, le=20.0
+        ),
+        sl_min_pct=sl_min_pct,
+        regime_symbol=regime_symbol,
+        regime_tf=regime_tf,
+        regime_slope_bars=_as_int(
+            strategy_raw.get("regime_slope_bars", 0), "strategy.regime_slope_bars", min_val=0
+        ),
+        rs_lookback_bars=_as_int(
+            strategy_raw.get("rs_lookback_bars", 0), "strategy.rs_lookback_bars", min_val=0
         ),
     )
 
@@ -449,9 +506,22 @@ def load_config(
             "time_stop_min_gain_pct",
             "emergency_vol_x",
         },
+        optional_keys={"donchian_exit_len"},
     )
+    sl_max_pct = _as_float(exit_raw["sl_max_pct"], "exit.sl_max_pct", gt=0.0, le=50.0)
+    if sl_min_pct >= sl_max_pct:
+        raise ConfigError(
+            f"strategy.sl_min_pct ({sl_min_pct}) harus lebih kecil dari "
+            f"exit.sl_max_pct ({sl_max_pct})"
+        )
+    donchian_exit_len = _as_int(
+        exit_raw.get("donchian_exit_len", 0), "exit.donchian_exit_len", min_val=0
+    )
+    if donchian_exit_len == 1:
+        raise ConfigError("exit.donchian_exit_len harus 0 (nonaktif) atau >= 2")
+
     exit_cfg = ExitConfig(
-        sl_max_pct=_as_float(exit_raw["sl_max_pct"], "exit.sl_max_pct", gt=0.0, le=50.0),
+        sl_max_pct=sl_max_pct,
         tp1_pct=_as_float(exit_raw["tp1_pct"], "exit.tp1_pct", gt=0.0),
         tp1_fraction=_as_float(exit_raw["tp1_fraction"], "exit.tp1_fraction", gt=0.0, le=1.0),
         trailing_pct=_as_float(exit_raw["trailing_pct"], "exit.trailing_pct", gt=0.0, le=50.0),
@@ -460,6 +530,7 @@ def load_config(
             exit_raw["time_stop_min_gain_pct"], "exit.time_stop_min_gain_pct", ge=0.0
         ),
         emergency_vol_x=_as_float(exit_raw["emergency_vol_x"], "exit.emergency_vol_x", gt=1.0),
+        donchian_exit_len=donchian_exit_len,
     )
 
     # Risk limits must stay strictly positive so risk controls cannot be disabled via config.

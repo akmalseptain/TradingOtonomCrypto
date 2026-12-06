@@ -25,8 +25,8 @@ from src.risk.manager import RiskManager
 from src.scanner.scanner import MarketScanner
 from src.storage.database import Database
 from src.storage.repository import BaseRepository
+from src.strategy import build_strategy
 from src.strategy.base import Strategy, StrategyContext
-from src.strategy.three_phase import ThreePhasePullbackStrategy
 from src.tracker.outcomes import SignalOutcomeTracker
 from src.tracker.repository import SignalRepository
 
@@ -98,9 +98,7 @@ class TradingBotRunner:
             )
         )
         self.scanner = MarketScanner(config, exchange, db, clock=self.clock, logger=self._logger)
-        self.strategy: Strategy = (
-            strategy if strategy is not None else ThreePhasePullbackStrategy(config)
-        )
+        self.strategy: Strategy = strategy if strategy is not None else build_strategy(config)
         self.outcome_tracker = SignalOutcomeTracker(
             config, db, exchange, cache, clock=self.clock, logger=self._logger
         )
@@ -474,6 +472,23 @@ class TradingBotRunner:
             )
 
         tf_sig_sec = parse_timeframe_seconds(self.config.strategy.tf_signal)
+        regime_df: pd.DataFrame | None = None
+        if self.config.strategy.regime_symbol:
+            try:
+                regime_df = self._fetch_closed_df(
+                    self.config.strategy.regime_symbol,
+                    self.config.strategy.regime_tf,
+                    100,
+                    now_ms,
+                )
+            except Exception as exc:
+                self._logger.warning(
+                    "Gagal mengambil data rezim %s (%s): %s",
+                    self.config.strategy.regime_symbol,
+                    self.config.strategy.regime_tf,
+                    exc,
+                )
+
         for item in scan_res.watchlist:
             try:
                 sig_df = self._fetch_closed_df(
@@ -508,6 +523,7 @@ class TradingBotRunner:
                     in_sl_cooldown=self.signal_repo.is_in_sl_cooldown(
                         item.symbol, self.config.strategy.cooldown_after_sl_hours
                     ),
+                    regime_df=regime_df,
                 )
                 signal, reason = self.strategy.evaluate_with_reason(sig_df, ctx)
                 candidates: list[tuple[Signal, bool]] = []

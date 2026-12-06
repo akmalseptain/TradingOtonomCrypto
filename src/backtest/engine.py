@@ -21,6 +21,11 @@ from src.strategy.three_phase import (
     evaluate_three_phase_at_index,
     precompute_three_phase_data,
 )
+from src.strategy.trend_breakout import (
+    PrecomputedTrendBreakoutData,
+    evaluate_trend_breakout_at_index,
+    precompute_trend_breakout_data,
+)
 
 
 @dataclass
@@ -63,7 +68,7 @@ class BacktestEngine:
 
     def _compute_buy_and_hold(
         self,
-        prepared: dict[str, PrecomputedThreePhaseData],
+        prepared: dict[str, PrecomputedThreePhaseData | PrecomputedTrendBreakoutData],
         start_ms: int | None,
         end_ms: int | None,
     ) -> float | None:
@@ -95,10 +100,12 @@ class BacktestEngine:
         snapshot_ttl_sec: int = 900,
         mode_label: str = "pairs",
         notes: list[str] | None = None,
+        regime_df: pd.DataFrame | None = None,
     ) -> BacktestResult:
-        prepared: dict[str, PrecomputedThreePhaseData] = {}
+        prepared: dict[str, PrecomputedThreePhaseData | PrecomputedTrendBreakoutData] = {}
         index_by_symbol: dict[str, dict[int, int]] = {}
         all_bar_ts_set: set[int] = set()
+        use_breakout = self.config.strategy.name == "trend_breakout"
 
         start_ms = start_ts * 1000 if start_ts is not None else None
         end_ms = end_ts * 1000 if end_ts is not None else None
@@ -107,7 +114,13 @@ class BacktestEngine:
             conf_df = ohlcv_1h.get(symbol, pd.DataFrame())
             if sig_df is None or len(sig_df) == 0 or conf_df is None or len(conf_df) == 0:
                 continue
-            pre = precompute_three_phase_data(sig_df, conf_df, self.config)
+            pre: PrecomputedThreePhaseData | PrecomputedTrendBreakoutData
+            if use_breakout:
+                pre = precompute_trend_breakout_data(
+                    sig_df, conf_df, self.config, regime_df=regime_df
+                )
+            else:
+                pre = precompute_three_phase_data(sig_df, conf_df, self.config, regime_df=regime_df)
             prepared[symbol] = pre
             ts_map: dict[int, int] = {}
             for i, bar_ts in enumerate(pre.timestamps):
@@ -228,12 +241,14 @@ class BacktestEngine:
                 if pend.stop <= 0 or pend.stop >= entry_fill:
                     continue
                 sl_dist_pct = ((entry_fill - pend.stop) / entry_fill) * 100.0
+                if scfg.sl_min_pct > 0 and sl_dist_pct < scfg.sl_min_pct:
+                    continue
                 if sl_dist_pct > ecfg.sl_max_pct:
                     continue
 
                 tp1_price = entry_fill * (1.0 + ecfg.tp1_pct / 100.0)
                 rr = (tp1_price - entry_fill) / (entry_fill - pend.stop)
-                if rr < 1.5:
+                if ecfg.donchian_exit_len == 0 and rr < 1.5:
                     continue
 
                 curr_equity = _mark_to_market()
@@ -314,6 +329,21 @@ class BacktestEngine:
                             scfg.cooldown_after_sl_hours * 3600
                         )
                     to_close.append((sym, bar_close_sec, reason))
+                    continue
+
+                if ecfg.donchian_exit_len >= 2:
+                    don_lo = float(data.donchian_low[idx])
+                    if math.isfinite(don_lo) and close_p < don_lo:
+                        exit_fill = close_p * (1.0 - slip_rate)
+                        proceeds = pos.qty_remaining * exit_fill
+                        exit_fee = proceeds * fee_rate
+                        cash += proceeds - exit_fee
+                        pos.realized_proceeds += proceeds
+                        pos.total_exit_fees += exit_fee
+                        pos.exit_slippage_cost += pos.qty_remaining * (close_p - exit_fill)
+                        pos.weighted_exit_num += pos.qty_remaining * exit_fill
+                        pos.qty_remaining = 0.0
+                        to_close.append((sym, bar_close_sec, "donchian_exit"))
                     continue
 
                 # Priority 2: Partial TP1 + move stop to breakeven (+ roundtrip cost).
@@ -431,9 +461,12 @@ class BacktestEngine:
                     has_active_signal_or_position=False,
                     in_sl_cooldown=False,
                 )
-                sig, _reason = evaluate_three_phase_at_index(
-                    data, idx, self.config, ctx, sl_buffer_pct=self.sl_buffer_pct
-                )
+                if isinstance(data, PrecomputedTrendBreakoutData):
+                    sig, _reason = evaluate_trend_breakout_at_index(data, idx, self.config, ctx)
+                else:
+                    sig, _reason = evaluate_three_phase_at_index(
+                        data, idx, self.config, ctx, sl_buffer_pct=self.sl_buffer_pct
+                    )
                 if sig is not None:
                     pending_entries.append(
                         _PendingEntry(
@@ -447,9 +480,10 @@ class BacktestEngine:
             eq_val = _mark_to_market()
             peak_equity = max(peak_equity, eq_val)
             dd_pct = ((peak_equity - eq_val) / peak_equity) * 100.0 if peak_equity > 0 else 0.0
+            first_tf_ms = next(iter(prepared.values())).tf_signal_ms
             eq_rows.append(
                 {
-                    "ts": (bar_ts_ms + 900_000) // 1000,
+                    "ts": (bar_ts_ms + first_tf_ms) // 1000,
                     "equity": round(eq_val, 4),
                     "drawdown_pct": round(dd_pct, 4),
                 }
@@ -517,6 +551,7 @@ class BacktestEngine:
         *,
         start_ts: int | None = None,
         end_ts: int | None = None,
+        regime_df: pd.DataFrame | None = None,
     ) -> BacktestResult:
         """Mode 2: replay strategy strictly against recorded SQLite snapshots (passed_filter=1)."""
         collector = SnapshotCollector(db)
@@ -550,4 +585,5 @@ class BacktestEngine:
             snapshot_ttl_sec=ttl_sec,
             mode_label="scanner_replay",
             notes=notes,
+            regime_df=regime_df,
         )

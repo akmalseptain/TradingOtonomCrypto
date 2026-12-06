@@ -125,6 +125,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     bt_parser = subparsers.add_parser("backtest", parents=[shared], help="Jalankan engine backtest")
     bt_parser.add_argument("--mode", choices=["pairs", "scanner"], default="pairs")
+    bt_parser.add_argument(
+        "--strategy",
+        choices=["three_phase", "trend_breakout"],
+        default=None,
+        help="Override nama strategi (default mengikuti config.yaml)",
+    )
     bt_parser.add_argument("--pairs", nargs="*", default=None)
     bt_parser.add_argument("--exchange", default=None, help="Nama exchange sumber cache OHLCV")
     bt_parser.add_argument("--walk-forward", action="store_true", help="Jalankan walk-forward")
@@ -842,10 +848,19 @@ def _handle_live(
 
 
 def _handle_backtest(config: BotConfig, db: Database, args: argparse.Namespace) -> int:
-    cache = OHLCVCache(config.paths.data_dir)
-    ex_id = (args.exchange or config.exchange_id).lower()
-    tf_sig = config.strategy.tf_signal
-    tf_conf = config.strategy.tf_confirm
+    from dataclasses import replace
+
+    eff_config = config
+    strat_override = getattr(args, "strategy", None)
+    if strat_override:
+        eff_config = replace(
+            config, strategy=replace(config.strategy, name=str(strat_override).lower())
+        )
+
+    cache = OHLCVCache(eff_config.paths.data_dir)
+    ex_id = (args.exchange or eff_config.exchange_id).lower()
+    tf_sig = eff_config.strategy.tf_signal
+    tf_conf = eff_config.strategy.tf_confirm
 
     if args.pairs:
         target_pairs = [p.strip().upper() for p in args.pairs if p.strip()]
@@ -856,7 +871,7 @@ def _handle_backtest(config: BotConfig, db: Database, args: argparse.Namespace) 
     if not target_pairs:
         print(
             f"[ERROR] Tidak ada data OHLCV '{tf_sig}' untuk exchange '{ex_id}' "
-            f"di {config.paths.data_dir}. Jalankan 'python main.py data download' terlebih dahulu.",
+            f"di {eff_config.paths.data_dir}. Jalankan 'python main.py data download' dulu.",
             file=sys.stderr,
         )
         return 1
@@ -877,40 +892,60 @@ def _handle_backtest(config: BotConfig, db: Database, args: argparse.Namespace) 
         )
         return 1
 
-    engine = BacktestEngine(config)
-    if args.mode == "scanner":
-        result = engine.run_scanner_replay(db, ohlcv_sig, ohlcv_conf)
-    else:
-        result = engine.run_pairs(ohlcv_sig, ohlcv_conf)
+    regime_df = None
+    if eff_config.strategy.regime_symbol:
+        loaded_reg = cache.load(
+            ex_id, eff_config.strategy.regime_symbol, eff_config.strategy.regime_tf
+        )
+        if len(loaded_reg) > 0:
+            regime_df = loaded_reg
+        else:
+            print(
+                f"[PERINGATAN] Data rezim {eff_config.strategy.regime_symbol} "
+                f"({eff_config.strategy.regime_tf}) tidak ditemukan di cache '{ex_id}'.",
+                file=sys.stderr,
+            )
 
-    is_oos = run_is_oos_split(ohlcv_sig, ohlcv_conf, config)
+    engine = BacktestEngine(eff_config)
+    if args.mode == "scanner":
+        result = engine.run_scanner_replay(db, ohlcv_sig, ohlcv_conf, regime_df=regime_df)
+    else:
+        result = engine.run_pairs(ohlcv_sig, ohlcv_conf, regime_df=regime_df)
+
+    is_oos = run_is_oos_split(ohlcv_sig, ohlcv_conf, eff_config, regime_df=regime_df)
     wf = (
-        run_walk_forward(ohlcv_sig, ohlcv_conf, config)
+        run_walk_forward(ohlcv_sig, ohlcv_conf, eff_config, regime_df=regime_df)
         if getattr(args, "walk_forward", False)
         else None
     )
     sens = (
-        run_sensitivity_analysis(ohlcv_sig, ohlcv_conf, config)
+        run_sensitivity_analysis(ohlcv_sig, ohlcv_conf, eff_config, regime_df=regime_df)
         if getattr(args, "sensitivity", False)
         else None
     )
 
-    out_dir = args.output_dir or config.paths.reports_dir
+    out_dir = args.output_dir or eff_config.paths.reports_dir
+    prefix = (
+        f"backtest_{args.mode}"
+        if eff_config.strategy.name == "three_phase"
+        else f"backtest_{args.mode}_{eff_config.strategy.name}"
+    )
     artifacts = save_backtest_artifacts(
         result,
         out_dir,
         is_oos=is_oos,
         walk_forward=wf,
         sensitivity=sens,
-        prefix=f"backtest_{args.mode}",
+        prefix=prefix,
     )
 
     m = result.metrics
     print(
-        f"[OK] Backtest ({args.mode}) selesai | Pair: {len(result.symbols)} | "
-        f"Trades: {m['trade_count']} | Win rate: {m['win_rate_pct']:.2f}% | "
-        f"Return: {m['total_return_pct']:+.2f}% | MaxDD: {m['max_drawdown_pct']:.2f}% | "
-        f"PF: {m['profit_factor']} | Exp: {m['expectancy_r']:+.3f} R"
+        f"[OK] Backtest ({args.mode}, {eff_config.strategy.name}) selesai | "
+        f"Pair: {len(result.symbols)} | Trades: {m['trade_count']} | "
+        f"Win rate: {m['win_rate_pct']:.2f}% | Return: {m['total_return_pct']:+.2f}% | "
+        f"MaxDD: {m['max_drawdown_pct']:.2f}% | PF: {m['profit_factor']} | "
+        f"Exp: {m['expectancy_r']:+.3f} R"
     )
     print(f"  Laporan: {artifacts['report']} | Trades CSV: {artifacts['trades']}")
     for warn in result.warnings:
