@@ -10,12 +10,12 @@
   - `tests/test_trend_breakout.py` (9 test komprehensif: non-vacuous anti-lookahead, batas 4h/1d, SL vs Donchian, B1-B4)
 
 ## Langkah 2: Portofolio Dual-Strategi Mode Signal, Snapshot 5 Menit, & Gap Handling
-- **Branch:** `feature/portfolio-forward-signal`
-- **Status:** Dalam verifikasi & review independen
+- **Branch:** `feature/portfolio-forward-signal` -> **MERGED ke `main`**
+- **Status:** SELESAI (Review Independen Putaran 2: `VERDICT: APPROVE`, `ruff` bersih, `pytest`: 99 lulus)
 - **Artefak:**
   - Migrasi SQLite v3 (`src/storage/schema.py`): kolom `strategy_id` & `frozen_config_hash` di `signals`, `strategy_id` di `positions`, serta tabel `downtime_gaps`
   - `src/core/config.py`: parser blok opsional `portfolio:` dengan hash SHA-256 deterministik (`compute_frozen_config_hash`)
   - `config.portfolio.example.yaml`: preset beku berdampingan `three_phase_v2` (scanner watchlist `1h/4h`) + `trend_breakout_v1` (12 pair likuid tetap `4h/1d`), `mode: signal`, `live_enabled: false`, `llm.enabled: false`
-  - `src/tracker/signal_runner.py`, `src/tracker/repository.py`, `src/notify/base.py`: isolasi active/cooldown per `strategy_id`, label `btc_regime`, notifikasi bertag `[strategy_id]`, deteksi & backfill gap/sleep laptop
+  - `src/tracker/signal_runner.py`, `src/tracker/repository.py`, `src/notify/base.py`: isolasi active/cooldown per `strategy_id`, label `btc_regime`, notifikasi bertag `[strategy_id]`, deteksi & backfill gap/sleep laptop dengan fallback OKX/cache
   - `run.sh` (mendukung `--config`), `docs/fedora_setup.md` (panduan git clone private GitHub, `run.sh`, `systemd --user`)
-  - `tests/test_portfolio_signal.py`
+  - `tests/test_portfolio_signal.py` (7 test komprehensif)
