@@ -21,8 +21,8 @@
   - `tests/test_portfolio_signal.py` (7 test komprehensif)
 
 ## Langkah 3: Penyempurnaan Dashboard Per-Strategi, Gap Log, & Kontrol Mode Signal (Tanpa Ubah Strategi)
-- **Branch:** `feature/dashboard-signal-hardening`
-- **Status:** Dalam verifikasi & review independen
+- **Branch:** `feature/dashboard-signal-hardening` -> **MERGED ke `main`**
+- **Status:** SELESAI (Review Independen: `VERDICT: APPROVE`, `ruff` bersih, `pytest`: 100 lulus, nol perubahan strategi)
 - **Artefak:**
   - `src/dashboard/queries.py` & `src/dashboard/app.py`: filter per `strategy_id` di halaman Sinyal & Performa Sinyal, tampilan `frozen_config_hash`, resolusi otomatis timeframe OHLCV (1h vs 4h), garis Donchian High pada grafik, tabel **Riwayat Gap / Sleep (`downtime_gaps`)** di halaman Log & Error, tetap nol API key & nol impor `src.llm`
   - `src/tracker/report.py`: dukungan filter opsional `strategy_id` pada `compute_metrics`
