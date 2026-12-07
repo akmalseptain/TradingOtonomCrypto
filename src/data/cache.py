@@ -100,10 +100,7 @@ class OHLCVCache:
         if not path.is_file():
             return empty_ohlcv_df()
         norm_fmt = self._validate_fmt(fmt)
-        if norm_fmt == "parquet":
-            df = pd.read_parquet(path, engine="pyarrow")
-        else:
-            df = pd.read_csv(path)
+        df = pd.read_parquet(path, engine="pyarrow") if norm_fmt == "parquet" else pd.read_csv(path)
         return self.normalize_df(df)
 
     def load_path(self, path: str | Path) -> pd.DataFrame:
@@ -112,7 +109,11 @@ class OHLCVCache:
             return empty_ohlcv_df()
         suffix = file_path.suffix.lstrip(".").lower()
         fmt = self._validate_fmt(suffix)
-        df = pd.read_parquet(file_path, engine="pyarrow") if fmt == "parquet" else pd.read_csv(file_path)
+        df = (
+            pd.read_parquet(file_path, engine="pyarrow")
+            if fmt == "parquet"
+            else pd.read_csv(file_path)
+        )
         return self.normalize_df(df)
 
     def save(

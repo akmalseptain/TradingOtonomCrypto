@@ -86,7 +86,9 @@ def validate_ohlcv(
     c = df["close"].to_numpy(dtype=np.float64)
     v = df["volume"].to_numpy(dtype=np.float64)
 
-    finite_mask = np.isfinite(o) & np.isfinite(h) & np.isfinite(low) & np.isfinite(c) & np.isfinite(v)
+    finite_mask = (
+        np.isfinite(o) & np.isfinite(h) & np.isfinite(low) & np.isfinite(c) & np.isfinite(v)
+    )
     positive_mask = (o > 0) & (h > 0) & (low > 0) & (c > 0) & (v >= 0)
     candle_bounds = (h >= np.maximum(np.maximum(o, c), low)) & (
         low <= np.minimum(np.minimum(o, c), h)

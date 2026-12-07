@@ -45,6 +45,11 @@ class SignalCycleResult:
     errors: list[tuple[str, str]] = field(default_factory=list)
     halted: bool = False
     gap_detected_sec: int | None = None
+    exchange_id: str = ""
+    snapshots_saved: int = 0
+    watchlist_symbols: list[str] = field(default_factory=list)
+    portfolio_evaluated: int = 0
+    btc_regime: str = "unknown"
 
 
 def _classify_btc_regime(regime_df: pd.DataFrame | None) -> str:
@@ -317,6 +322,7 @@ class SignalModeRunner:
         generated: list[Signal] = []
 
         self.base_repo.set_state("active_mode", self.config.mode.value)
+        self.base_repo.set_state("active_exchange_id", self.config.exchange_id)
         self._process_control_commands()
 
         gap_detected_sec, prev_cycle_ts = self._detect_and_record_gap(
@@ -336,6 +342,7 @@ class SignalModeRunner:
                 errors=[],
                 halted=True,
                 gap_detected_sec=gap_detected_sec,
+                exchange_id=self.config.exchange_id,
             )
 
         # Always collect 5-minute scanner snapshots + watchlist so Strategy A has full history.
@@ -372,6 +379,8 @@ class SignalModeRunner:
             return cycle_ohlcv[key]
 
         slots = self._build_runtime_slots()
+        portfolio_evaluated = 0
+        overall_btc_regime = "unknown"
 
         for slot, slot_cfg, slot_strategy, is_portfolio in slots:
             regime_df: pd.DataFrame | None = None
@@ -391,6 +400,8 @@ class SignalModeRunner:
                         exc,
                     )
             btc_regime_label = _classify_btc_regime(regime_df)
+            if overall_btc_regime == "unknown" and btc_regime_label != "unknown":
+                overall_btc_regime = btc_regime_label
 
             if slot.universe_type == "fixed":
                 symbols = list(slot.fixed_symbols)
@@ -425,6 +436,7 @@ class SignalModeRunner:
                         ),
                         regime_df=regime_df,
                     )
+                    portfolio_evaluated += 1
                     signal, reason = slot_strategy.evaluate_with_reason(sig_df, ctx)
                     candidates: list[tuple[Signal, bool]] = []
                     if signal is not None:
@@ -510,4 +522,9 @@ class SignalModeRunner:
             errors=errors,
             halted=False,
             gap_detected_sec=gap_detected_sec,
+            exchange_id=self.config.exchange_id,
+            snapshots_saved=scan_res.snapshots_saved,
+            watchlist_symbols=[item.symbol for item in scan_res.watchlist],
+            portfolio_evaluated=portfolio_evaluated,
+            btc_regime=overall_btc_regime,
         )

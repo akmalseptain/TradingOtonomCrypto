@@ -422,12 +422,18 @@ class ExchangeClient:
             limit,
         )
 
+    def _effective_orderbook_limit(self, limit: int) -> int:
+        if self.exchange_id == "kucoin":
+            return 20 if limit <= 20 else 100
+        return limit
+
     def fetch_order_book(self, symbol: str, limit: int = 50) -> dict[str, Any]:
+        eff_limit = self._effective_orderbook_limit(limit)
         return self._call_with_retry(
             f"fetch_order_book({symbol})",
             self._exchange.fetch_order_book,
             symbol,
-            limit,
+            eff_limit,
         )
 
     def fetch_time(self) -> int | None:

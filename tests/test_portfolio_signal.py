@@ -288,6 +288,12 @@ def test_dual_strategy_portfolio_signal_runner_and_gap_recovery(tmp_path: Path) 
     assert res1.halted is False
     assert res1.gap_detected_sec is None
     assert res1.watchlist_size == 1
+    assert res1.exchange_id == cfg.exchange_id
+    assert res1.snapshots_saved >= 1
+    assert res1.watchlist_symbols == ["SOL/USDT"]
+    assert res1.portfolio_evaluated == 2
+    assert res1.btc_regime == "bullish"
+    assert BaseRepository(db, clock=clock).get_state("active_exchange_id") == cfg.exchange_id
     assert len(res1.signals_generated) == 2
 
     gen_by_strat = {s.strategy_id: s for s in res1.signals_generated}

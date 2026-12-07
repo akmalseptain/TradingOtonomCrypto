@@ -376,3 +376,65 @@ def test_public_exchange_fallback_non_live_and_blocked_in_live(
             None,
             fallback_candidates=("gate",),
         )
+
+
+def test_public_fallback_prioritizes_kucoin_over_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import logging
+    from dataclasses import replace
+    from typing import Any
+
+    import ccxt
+    import yaml
+
+    import main as main_mod
+    from src.core.config import load_config
+    from src.core.models import Mode
+
+    repo_root = Path(__file__).resolve().parent.parent
+    raw = yaml.safe_load((repo_root / "config.portfolio.example.yaml").read_text(encoding="utf-8"))
+    raw["paths"] = {
+        "db_path": str(tmp_path / "data" / "bot.db"),
+        "data_dir": str(tmp_path / "data" / "ohlcv"),
+        "logs_dir": str(tmp_path / "logs"),
+        "reports_dir": str(tmp_path / "reports"),
+        "lock_file": str(tmp_path / "data" / "bot.lock"),
+        "stop_file": str(tmp_path / "STOP"),
+    }
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    cfg = load_config(cfg_path, env_path=None)
+    logger = logging.getLogger("test_cli_fallback_order")
+
+    class _FailEx:
+        def load_markets(self, reload: bool = False) -> dict[str, Any]:
+            raise ccxt.NetworkError("okx timeout")
+
+    seen_testnet: list[bool] = []
+
+    def fake_build(
+        exchange_id: str,
+        *,
+        credentials: Any = None,
+        use_testnet: bool = False,
+        timeout_ms: int = 15_000,
+    ) -> Any:
+        seen_testnet.append(use_testnet)
+        if exchange_id in {"kucoin", "gate"}:
+            return FakeCcxtExchange()
+        return _FailEx()
+
+    monkeypatch.setattr(ExchangeClient, "_build_ccxt_exchange", staticmethod(fake_build))
+
+    assert cfg.live.use_testnet is True
+    eff_cfg, client, info = main_mod._connect_exchange_with_public_fallback(
+        replace(cfg, exchange_id="okx", mode=Mode.SIGNAL),
+        logger,
+        None,
+    )
+    assert main_mod._PUBLIC_FALLBACK_EXCHANGES[0] == "kucoin"
+    assert eff_cfg.exchange_id == "kucoin"
+    assert client.exchange_id == "kucoin"
+    assert info["exchange_id"] == "kucoin"
+    assert seen_testnet and all(t is False for t in seen_testnet)

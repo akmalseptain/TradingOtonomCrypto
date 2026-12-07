@@ -234,6 +234,11 @@ def _init_runtime(
     return config, db, repo, logger
 
 
+def _effective_use_testnet(config: BotConfig) -> bool:
+    is_live_target = config.mode == Mode.LIVE or config.execution_target == ExecutionTarget.LIVE
+    return bool(config.live.use_testnet and is_live_target)
+
+
 def _build_exchange(
     config: BotConfig,
     logger: Any,
@@ -241,16 +246,17 @@ def _build_exchange(
 ) -> ExchangeClient:
     if exchange_factory is not None:
         return exchange_factory(config)
-    creds = load_exchange_credentials(use_testnet=config.live.use_testnet)
+    use_testnet = _effective_use_testnet(config)
+    creds = load_exchange_credentials(use_testnet=use_testnet)
     return ExchangeClient(
         config.exchange_id,
         credentials=creds,
-        use_testnet=config.live.use_testnet,
+        use_testnet=use_testnet,
         logger=logger,
     )
 
 
-_PUBLIC_FALLBACK_EXCHANGES = ("gate", "kucoin", "bybit", "binance", "okx", "kraken")
+_PUBLIC_FALLBACK_EXCHANGES = ("kucoin", "bybit", "binance", "gate", "okx", "kraken")
 
 
 def _connect_exchange_with_public_fallback(
@@ -261,50 +267,66 @@ def _connect_exchange_with_public_fallback(
     allow_fallback: bool = True,
     fallback_candidates: Sequence[str] = _PUBLIC_FALLBACK_EXCHANGES,
 ) -> tuple[BotConfig, ExchangeClient, dict[str, Any]]:
-    client = _build_exchange(config, logger, exchange_factory)
-    try:
-        info = client.check_connectivity()
-        return config, client, info
-    except ExchangeConnectivityError as primary_exc:
-        if (
-            not allow_fallback
-            or exchange_factory is not None
-            or config.mode == Mode.LIVE
-            or config.execution_target == ExecutionTarget.LIVE
-        ):
-            raise
-
-        logger.warning(
-            "Exchange '%s' tidak terjangkau (%s); mencoba fallback publik otomatis...",
+    can_fallback = (
+        allow_fallback
+        and exchange_factory is None
+        and config.mode != Mode.LIVE
+        and config.execution_target != ExecutionTarget.LIVE
+    )
+    if can_fallback:
+        probe_client = ExchangeClient(
             config.exchange_id,
-            primary_exc,
+            use_testnet=False,
+            timeout_ms=8_000,
+            max_retries=1,
+            base_backoff_sec=0.5,
+            logger=logger,
         )
-        for cand in fallback_candidates:
-            cand_id = cand.strip().lower()
-            if not cand_id or cand_id == config.exchange_id:
-                continue
-            try:
-                fb_client = ExchangeClient(
-                    cand_id,
-                    timeout_ms=8_000,
-                    max_retries=1,
-                    base_backoff_sec=0.5,
-                    logger=logger,
-                )
-                info = fb_client.check_connectivity()
-                logger.warning(
-                    "Fallback publik berhasil: '%s' tidak terjangkau, memakai '%s'.",
-                    config.exchange_id,
-                    cand_id,
-                )
-                print(
-                    f"[INFO] Exchange '{config.exchange_id}' tidak terjangkau; "
-                    f"otomatis memakai '{cand_id}'."
-                )
-                return replace(config, exchange_id=cand_id), fb_client, info
-            except Exception:
-                continue
-        raise primary_exc
+        try:
+            info = probe_client.check_connectivity()
+            return config, _build_exchange(config, logger, exchange_factory), info
+        except ExchangeConnectivityError as primary_exc:
+            logger.warning(
+                "Exchange '%s' tidak terjangkau (%s); mencoba fallback publik otomatis...",
+                config.exchange_id,
+                primary_exc,
+            )
+            for cand in fallback_candidates:
+                cand_id = cand.strip().lower()
+                if not cand_id or cand_id == config.exchange_id:
+                    continue
+                try:
+                    fb_probe = ExchangeClient(
+                        cand_id,
+                        use_testnet=False,
+                        timeout_ms=8_000,
+                        max_retries=1,
+                        base_backoff_sec=0.5,
+                        logger=logger,
+                    )
+                    info = fb_probe.check_connectivity()
+                    std_client = ExchangeClient(
+                        cand_id,
+                        use_testnet=False,
+                        logger=logger,
+                    )
+                    logger.warning(
+                        "Fallback publik berhasil: '%s' tidak terjangkau, memakai '%s'.",
+                        config.exchange_id,
+                        cand_id,
+                    )
+                    print(
+                        f"[INFO] Exchange '{config.exchange_id}' tidak terjangkau; "
+                        f"otomatis memakai '{cand_id}'."
+                    )
+                    return replace(config, exchange_id=cand_id), std_client, info
+                except Exception:
+                    continue
+            raise primary_exc
+
+    client = _build_exchange(config, logger, exchange_factory)
+    info = client.check_connectivity()
+    return config, client, info
 
 
 def _handle_healthcheck(
@@ -401,8 +423,12 @@ def _handle_signal(
     if getattr(args, "once", False):
         res = runner.run_once()
         gap_msg = f" | Gap: {res.gap_detected_sec}s" if res.gap_detected_sec else ""
+        wl_syms = ",".join(res.watchlist_symbols) if res.watchlist_symbols else "-"
+        ex_id = res.exchange_id or eff_cfg.exchange_id
         print(
-            f"[OK] Siklus sinyal selesai | Watchlist: {res.watchlist_size} | "
+            f"[OK] Siklus sinyal selesai | Exchange: {ex_id} | Rezim BTC: {res.btc_regime} | "
+            f"Snapshots: {res.snapshots_saved} | Watchlist ({res.watchlist_size}): {wl_syms} | "
+            f"Evaluasi portofolio: {res.portfolio_evaluated} | "
             f"Sinyal baru: {len(res.signals_generated)} | "
             f"Outcome terselesaikan: {res.outcomes_resolved}{gap_msg} | Halted: {res.halted}"
         )
@@ -433,9 +459,17 @@ def _handle_signal(
             state["prev_mono"] = curr_mono
 
             res = runner.run_once(monotonic_jump_sec=mono_jump)
+            wl_syms = ",".join(res.watchlist_symbols) if res.watchlist_symbols else "-"
+            ex_id = res.exchange_id or eff_cfg.exchange_id
             logger.info(
-                "Siklus signal: watchlist=%d sinyal_baru=%d outcomes=%d gap=%s",
+                "Siklus signal [%s | BTC:%s]: snapshots=%d watchlist=%d (%s) eval=%d "
+                "sinyal_baru=%d outcomes=%d gap=%s",
+                ex_id,
+                res.btc_regime,
+                res.snapshots_saved,
                 res.watchlist_size,
+                wl_syms,
+                res.portfolio_evaluated,
                 len(res.signals_generated),
                 res.outcomes_resolved,
                 res.gap_detected_sec,

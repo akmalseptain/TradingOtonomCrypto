@@ -95,7 +95,7 @@ class DashboardDataProvider:
         return {
             "status": status,
             "mode": state.get("active_mode", self.config.mode.value),
-            "exchange_id": self.config.exchange_id,
+            "exchange_id": state.get("active_exchange_id") or self.config.exchange_id,
             "equity": round(equity, 2),
             "peak_equity": round(peak_equity, 2),
             "drawdown_pct": round(drawdown_pct, 2),
@@ -152,7 +152,12 @@ class DashboardDataProvider:
                     break
         if tf is None:
             tf = self.config.strategy.tf_signal
-        return self.cache.load(self.config.exchange_id, symbol, tf)
+        state = self.base_repo.get_all_state()
+        active_exchange = state.get("active_exchange_id") or self.config.exchange_id
+        df = self.cache.load(active_exchange, symbol, tf)
+        if df.empty and active_exchange != self.config.exchange_id:
+            df = self.cache.load(self.config.exchange_id, symbol, tf)
+        return df
 
     def get_open_positions_df(self) -> pd.DataFrame:
         with self.db.connection() as conn:

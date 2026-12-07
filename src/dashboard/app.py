@@ -47,7 +47,7 @@ def main() -> None:
     st.sidebar.title("TradingOtonomCrypto")
     overview_header = provider.get_overview_metrics()
     st.sidebar.caption(
-        f"Exchange: {config.exchange_id} | Mode: {overview_header['mode']} "
+        f"Exchange: {overview_header['exchange_id']} | Mode: {overview_header['mode']} "
         f"| Status: {overview_header['status']}"
     )
 

@@ -270,3 +270,25 @@ def test_precision_rounding_and_min_notional(precision_mode: int) -> None:
     # min_notional is 10.0 USDT
     assert client.check_min_notional("BTC/USDT", 100.0, 0.09) is False
     assert client.check_min_notional("BTC/USDT", 100.0, 0.10) is True
+
+
+def test_kucoin_orderbook_limit_clamped() -> None:
+    calls: list[tuple[str, int]] = []
+
+    class _OrderBookSpy(FakeCcxtExchange):
+        def fetch_order_book(self, symbol: str, limit: int = 50) -> dict[str, Any]:
+            calls.append((symbol, limit))
+            return {"bids": [], "asks": []}
+
+    kucoin_client = ExchangeClient("kucoin", ccxt_exchange=_OrderBookSpy())
+    kucoin_client.fetch_order_book("PEPE/USDT", limit=50)
+    kucoin_client.fetch_order_book("PEPE/USDT", limit=20)
+
+    binance_client = ExchangeClient("binance", ccxt_exchange=_OrderBookSpy())
+    binance_client.fetch_order_book("PEPE/USDT", limit=50)
+
+    assert calls == [
+        ("PEPE/USDT", 100),
+        ("PEPE/USDT", 20),
+        ("PEPE/USDT", 50),
+    ]

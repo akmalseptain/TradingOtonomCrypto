@@ -71,7 +71,9 @@ class OHLCVDownloader:
         end_ms = until_ms if until_ms is not None else ((now_ms // tf_ms) - 1) * tf_ms
         start_ms = since_ms if since_ms is not None else end_ms - (days * 86_400_000)
 
-        target_path = self.cache.path_for(self.exchange.exchange_id, symbol, timeframe, fmt=self.fmt)
+        target_path = self.cache.path_for(
+            self.exchange.exchange_id, symbol, timeframe, fmt=self.fmt
+        )
         last_cached = self.cache.get_last_timestamp(
             self.exchange.exchange_id, symbol, timeframe, fmt=self.fmt
         )
@@ -194,9 +196,8 @@ class OHLCVDownloader:
 
     def check_all(self, exchange_id: str | None = None) -> list[DataCheckReport]:
         reports: list[DataCheckReport] = []
-        for _ex, tf, symbol, _fmt, file_path in self.cache.list_cached_files(exchange_id=exchange_id):
+        cached_entries = self.cache.list_cached_files(exchange_id=exchange_id)
+        for _ex, tf, symbol, _fmt, file_path in cached_entries:
             df = self.cache.load_path(file_path)
-            reports.append(
-                validate_ohlcv(df, tf, symbol=symbol, path=str(file_path))
-            )
+            reports.append(validate_ohlcv(df, tf, symbol=symbol, path=str(file_path)))
         return reports

@@ -311,3 +311,15 @@ def test_dashboard_per_strategy_filtering_downtime_gaps_and_signal_commands(tmp_
     assert res_resume.halted is False
     assert not Path(cfg.paths.stop_file).exists()
     assert base_repo.get_state("active_mode") == "signal"
+    assert base_repo.get_state("active_exchange_id") == cfg.exchange_id
+
+    # Fallback exchange in bot_state drives sidebar overview and chart OHLCV cache lookup
+    cache.save("kucoin", "SOL/USDT", "1h", df_4h)
+    base_repo.set_state("active_exchange_id", "kucoin")
+    fb_overview = provider.get_overview_metrics()
+    assert fb_overview["exchange_id"] == "kucoin"
+    sol_df = provider.get_signal_ohlcv("SOL/USDT", strategy_id="three_phase_v2")
+    assert len(sol_df) == len(df_4h)
+    # If cache has no rows under fallback exchange yet, it falls back cleanly to cfg.exchange_id
+    eth_fallback_df = provider.get_signal_ohlcv("ETH/USDT", strategy_id="trend_breakout_v1")
+    assert len(eth_fallback_df) == len(df_4h)

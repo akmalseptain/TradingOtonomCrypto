@@ -35,8 +35,10 @@ class SnapshotCollector:
         with self.db.transaction() as conn:
             conn.executemany(
                 """
-                INSERT INTO snapshots
-                    (ts, symbol, price, change_24h, vol_24h, vol_1h, spread, depth_1pct, passed_filter)
+                INSERT INTO snapshots (
+                    ts, symbol, price, change_24h, vol_24h,
+                    vol_1h, spread, depth_1pct, passed_filter
+                )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 rows,
@@ -47,7 +49,9 @@ class SnapshotCollector:
         with self.db.connection() as conn:
             rows = conn.execute(
                 """
-                SELECT id, ts, symbol, price, change_24h, vol_24h, vol_1h, spread, depth_1pct, passed_filter
+                SELECT
+                    id, ts, symbol, price, change_24h,
+                    vol_24h, vol_1h, spread, depth_1pct, passed_filter
                 FROM snapshots
                 ORDER BY ts DESC, id DESC
                 LIMIT ?;
@@ -66,7 +70,9 @@ class SnapshotCollector:
             if symbol is not None:
                 rows = conn.execute(
                     """
-                    SELECT id, ts, symbol, price, change_24h, vol_24h, vol_1h, spread, depth_1pct, passed_filter
+                    SELECT
+                        id, ts, symbol, price, change_24h,
+                        vol_24h, vol_1h, spread, depth_1pct, passed_filter
                     FROM snapshots
                     WHERE ts >= ? AND ts <= ? AND symbol = ?
                     ORDER BY ts ASC, id ASC;
@@ -76,7 +82,9 @@ class SnapshotCollector:
             else:
                 rows = conn.execute(
                     """
-                    SELECT id, ts, symbol, price, change_24h, vol_24h, vol_1h, spread, depth_1pct, passed_filter
+                    SELECT
+                        id, ts, symbol, price, change_24h,
+                        vol_24h, vol_1h, spread, depth_1pct, passed_filter
                     FROM snapshots
                     WHERE ts >= ? AND ts <= ?
                     ORDER BY ts ASC, id ASC;
