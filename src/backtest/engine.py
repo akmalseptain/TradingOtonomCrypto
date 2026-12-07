@@ -16,6 +16,11 @@ from src.core.models import Mode
 from src.data.snapshot_collector import SnapshotCollector
 from src.storage.database import Database
 from src.strategy.base import StrategyContext
+from src.strategy.intraday_momentum import (
+    PrecomputedIntradayMomentumData,
+    evaluate_intraday_momentum_at_index,
+    precompute_intraday_momentum_data,
+)
 from src.strategy.three_phase import (
     PrecomputedThreePhaseData,
     evaluate_three_phase_at_index,
@@ -102,10 +107,15 @@ class BacktestEngine:
         notes: list[str] | None = None,
         regime_df: pd.DataFrame | None = None,
     ) -> BacktestResult:
-        prepared: dict[str, PrecomputedThreePhaseData | PrecomputedTrendBreakoutData] = {}
+        prepared: dict[
+            str,
+            PrecomputedThreePhaseData
+            | PrecomputedTrendBreakoutData
+            | PrecomputedIntradayMomentumData,
+        ] = {}
         index_by_symbol: dict[str, dict[int, int]] = {}
         all_bar_ts_set: set[int] = set()
-        use_breakout = self.config.strategy.name == "trend_breakout"
+        strat_name = self.config.strategy.name
 
         start_ms = start_ts * 1000 if start_ts is not None else None
         end_ms = end_ts * 1000 if end_ts is not None else None
@@ -114,9 +124,17 @@ class BacktestEngine:
             conf_df = ohlcv_1h.get(symbol, pd.DataFrame())
             if sig_df is None or len(sig_df) == 0 or conf_df is None or len(conf_df) == 0:
                 continue
-            pre: PrecomputedThreePhaseData | PrecomputedTrendBreakoutData
-            if use_breakout:
+            pre: (
+                PrecomputedThreePhaseData
+                | PrecomputedTrendBreakoutData
+                | PrecomputedIntradayMomentumData
+            )
+            if strat_name == "trend_breakout":
                 pre = precompute_trend_breakout_data(
+                    sig_df, conf_df, self.config, regime_df=regime_df
+                )
+            elif strat_name == "intraday_momentum":
+                pre = precompute_intraday_momentum_data(
                     sig_df, conf_df, self.config, regime_df=regime_df
                 )
             else:
@@ -463,6 +481,8 @@ class BacktestEngine:
                 )
                 if isinstance(data, PrecomputedTrendBreakoutData):
                     sig, _reason = evaluate_trend_breakout_at_index(data, idx, self.config, ctx)
+                elif isinstance(data, PrecomputedIntradayMomentumData):
+                    sig, _reason = evaluate_intraday_momentum_at_index(data, idx, self.config, ctx)
                 else:
                     sig, _reason = evaluate_three_phase_at_index(
                         data, idx, self.config, ctx, sl_buffer_pct=self.sl_buffer_pct

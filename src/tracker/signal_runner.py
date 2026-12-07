@@ -15,6 +15,7 @@ from src.core.clock import Clock, SystemClock, parse_timeframe_seconds
 from src.core.config import (
     BotConfig,
     PortfolioStrategyConfig,
+    SlotScannerFilter,
     bot_config_for_portfolio_slot,
     compute_frozen_config_hash,
 )
@@ -24,6 +25,7 @@ from src.data.validator import drop_unclosed_candle
 from src.exchange.client import ExchangeClient
 from src.notify.service import NotificationService
 from src.scanner.scanner import MarketScanner
+from src.scanner.watchlist import WatchlistEntry
 from src.storage.database import Database
 from src.storage.repository import BaseRepository
 from src.strategy import build_strategy
@@ -63,6 +65,27 @@ def _classify_btc_regime(regime_df: pd.DataFrame | None) -> str:
     if not (math.isfinite(last_close) and math.isfinite(last_ema50)):
         return "unknown"
     return "bullish" if last_close > last_ema50 else "bearish"
+
+
+def _watchlist_matches_filter(item: WatchlistEntry, sf: SlotScannerFilter | None) -> bool:
+    """Check whether a watchlist candidate satisfies an optional per-slot stricter filter."""
+    if sf is None:
+        return True
+    if sf.min_quote_volume_24h is not None and item.quote_vol_24h < sf.min_quote_volume_24h:
+        return False
+    if sf.min_change_24h_pct is not None and sf.min_vol_spike_x is not None:
+        if item.change_24h_pct < sf.min_change_24h_pct and item.vol_ratio < sf.min_vol_spike_x:
+            return False
+    else:
+        if sf.min_change_24h_pct is not None and item.change_24h_pct < sf.min_change_24h_pct:
+            return False
+        if sf.min_vol_spike_x is not None and item.vol_ratio < sf.min_vol_spike_x:
+            return False
+    if sf.max_spread_pct is not None and item.spread_pct > sf.max_spread_pct:
+        return False
+    return not (
+        sf.min_depth_usdt_1pct is not None and item.depth_1pct_usdt < sf.min_depth_usdt_1pct
+    )
 
 
 class SignalModeRunner:
@@ -379,6 +402,7 @@ class SignalModeRunner:
             return cycle_ohlcv[key]
 
         slots = self._build_runtime_slots()
+        self.base_repo.set_state("active_strategies", ",".join(s.strategy_id for s, *_ in slots))
         portfolio_evaluated = 0
         overall_btc_regime = "unknown"
 
@@ -403,10 +427,22 @@ class SignalModeRunner:
             if overall_btc_regime == "unknown" and btc_regime_label != "unknown":
                 overall_btc_regime = btc_regime_label
 
+            filtered_wl = [
+                item.symbol
+                for item in scan_res.watchlist
+                if _watchlist_matches_filter(item, slot.scanner_filter)
+            ]
             if slot.universe_type == "fixed":
                 symbols = list(slot.fixed_symbols)
+            elif slot.universe_type == "hybrid":
+                symbols = list(filtered_wl)
+                seen_syms = set(symbols)
+                for fixed_sym in slot.fixed_symbols:
+                    if fixed_sym not in seen_syms:
+                        symbols.append(fixed_sym)
+                        seen_syms.add(fixed_sym)
             else:
-                symbols = [item.symbol for item in scan_res.watchlist]
+                symbols = filtered_wl
 
             scope_strategy_id = slot.strategy_id if is_portfolio else None
 
@@ -471,6 +507,7 @@ class SignalModeRunner:
                             slot.frozen_config_hash if allow_advisor else ""
                         )
                         tagged_reason["btc_regime"] = btc_regime_label
+                        tagged_reason.setdefault("timeframe", slot_cfg.strategy.tf_signal)
                         tagged = replace(
                             cand,
                             fingerprint=eff_fp,

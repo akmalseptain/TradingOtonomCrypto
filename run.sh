@@ -10,6 +10,20 @@ if [[ ! -x "$VENV_PYTHON" ]]; then
   exit 1
 fi
 
+if [[ "${1:-}" == "active" || "${1:-}" == "active-dashboard" ]]; then
+  ACTIVE_SUBCMD="$1"
+  shift
+  if [[ ! -f "$SCRIPT_DIR/config.active.yaml" && -f "$SCRIPT_DIR/config.active.example.yaml" ]]; then
+    cp "$SCRIPT_DIR/config.active.example.yaml" "$SCRIPT_DIR/config.active.yaml"
+    echo "[INFO] Membuat config.active.yaml otomatis dari config.active.example.yaml"
+  fi
+  if [[ "$ACTIVE_SUBCMD" == "active-dashboard" ]]; then
+    set -- --config "$SCRIPT_DIR/config.active.yaml" dashboard "$@"
+  else
+    set -- --config "$SCRIPT_DIR/config.active.yaml" signal "$@"
+  fi
+fi
+
 HAS_CUSTOM_CONFIG=0
 for arg in "$@"; do
   if [[ "$arg" == "--config" || "$arg" == --config=* ]]; then

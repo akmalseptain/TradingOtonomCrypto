@@ -14,6 +14,31 @@ def ema(series: pd.Series, period: int) -> pd.Series:
     return series.astype("float64").ewm(span=period, adjust=False, min_periods=period).mean()
 
 
+def rsi(series: pd.Series, period: int = 14) -> pd.Series:
+    """Compute strictly causal Wilder-smoothed Relative Strength Index without zero-div warnings."""
+    if period < 1:
+        raise ValueError(f"RSI period harus >= 1, dapat {period}")
+    if series is None or len(series) == 0:
+        return pd.Series(dtype="float64")
+
+    delta = series.astype("float64").diff()
+    gain = delta.clip(lower=0.0)
+    loss = (-delta).clip(lower=0.0)
+
+    avg_gain = gain.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+    avg_loss = loss.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+
+    valid = avg_gain.notna() & avg_loss.notna()
+    positive_loss = avg_loss > 0.0
+    rs = avg_gain / avg_loss.where(positive_loss)
+    out = 100.0 - (100.0 / (1.0 + rs))
+    both_zero = valid & (avg_loss == 0.0) & (avg_gain == 0.0)
+    gain_only = valid & (avg_loss == 0.0) & (avg_gain > 0.0)
+    out = out.where(~gain_only, 100.0)
+    out = out.where(~both_zero, 50.0)
+    return out.where(valid).astype("float64")
+
+
 def vwap_intraday(df: pd.DataFrame) -> pd.Series:
     """Compute causal UTC daily-resetting Volume Weighted Average Price."""
     if df is None or len(df) == 0:

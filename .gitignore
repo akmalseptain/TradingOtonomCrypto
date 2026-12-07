@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 config.yaml
+config.active.yaml
 /data/
 logs/
 reports/

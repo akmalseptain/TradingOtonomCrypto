@@ -131,7 +131,7 @@ def run_sensitivity_analysis(
         ),
     ]
 
-    if config.strategy.name == "trend_breakout":
+    if config.strategy.name in {"trend_breakout", "intraday_momentum"}:
         base_entry = config.strategy.entry_len
         scenarios.extend(
             [

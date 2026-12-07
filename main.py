@@ -129,7 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
     bt_parser.add_argument("--mode", choices=["pairs", "scanner"], default="pairs")
     bt_parser.add_argument(
         "--strategy",
-        choices=["three_phase", "trend_breakout"],
+        choices=["three_phase", "trend_breakout", "intraday_momentum"],
         default=None,
         help="Override nama strategi (default mengikuti config.yaml)",
     )

@@ -282,7 +282,13 @@ def _render_signals(provider: DashboardDataProvider, tz_name: str) -> None:
     sel_hash = str(selected_row.get("frozen_config_hash") or "-")
     st.caption(f"Strategi: `{sel_strat or 'three_phase'}` | Frozen Config Hash: `{sel_hash}`")
 
-    ohlcv = provider.get_signal_ohlcv(str(selected_row["symbol"]), strategy_id=sel_strat or None)
+    sig_reason = selected_row.get("reason")
+    sig_tf = sig_reason.get("timeframe") if isinstance(sig_reason, dict) else None
+    ohlcv = provider.get_signal_ohlcv(
+        str(selected_row["symbol"]),
+        timeframe=str(sig_tf) if sig_tf else None,
+        strategy_id=sel_strat or None,
+    )
     fig = build_signal_chart(ohlcv, selected_row)
     st.plotly_chart(fig, use_container_width=True)
 

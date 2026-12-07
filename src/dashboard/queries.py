@@ -86,11 +86,15 @@ class DashboardDataProvider:
             ).fetchone()
             gap_row = conn.execute("SELECT COUNT(*) AS cnt FROM downtime_gaps;").fetchone()
 
-        strategies_active = (
-            [s.strategy_id for s in self.config.portfolio if s.enabled]
-            if self.config.portfolio
-            else [self.config.strategy.name]
-        )
+        state_strats = state.get("active_strategies", "")
+        if state_strats.strip():
+            strategies_active = [s.strip() for s in state_strats.split(",") if s.strip()]
+        else:
+            strategies_active = (
+                [s.strategy_id for s in self.config.portfolio if s.enabled]
+                if self.config.portfolio
+                else [self.config.strategy.name]
+            )
 
         return {
             "status": status,
@@ -157,6 +161,17 @@ class DashboardDataProvider:
         df = self.cache.load(active_exchange, symbol, tf)
         if df.empty and active_exchange != self.config.exchange_id:
             df = self.cache.load(self.config.exchange_id, symbol, tf)
+        if df.empty and timeframe is None:
+            for ex_cand in (
+                active_exchange,
+                *([self.config.exchange_id] if self.config.exchange_id != active_exchange else []),
+            ):
+                for tf_cand in ("15m", "1h", "4h"):
+                    if tf_cand == tf:
+                        continue
+                    probe = self.cache.load(ex_cand, symbol, tf_cand)
+                    if not probe.empty:
+                        return probe
         return df
 
     def get_open_positions_df(self) -> pd.DataFrame:

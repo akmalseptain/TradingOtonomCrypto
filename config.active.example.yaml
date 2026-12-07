@@ -1,0 +1,275 @@
+# Konfigurasi Preset Aktif / Intraday (Eksperimental terpisah dari strategi beku)
+# Jalankan lewat: ./run.sh active (terminal 1) & ./run.sh active-dashboard (terminal 2).
+# Strategi beku three_phase_v2 & trend_breakout_v1 tetap terisolasi dengan parameter identik,
+# sementara intraday_active_v1 berjalan berdampingan untuk menghasilkan sinyal intraday aktif.
+mode: signal
+execution_target: paper
+live_enabled: false
+exchange_id: okx
+quote_asset: USDT
+timezone: Asia/Jakarta
+starting_equity: 1000.0
+
+scanner:
+  interval_min: 5
+  min_change_24h_pct: 5.0
+  min_vol_spike_x: 2.0
+  min_quote_volume_24h: 1000000.0
+  max_spread_pct: 0.50
+  min_depth_usdt_1pct: 5000.0
+  min_listing_age_days: 7
+  watchlist_size: 10
+  blacklist_patterns:
+    - UP
+    - DOWN
+    - BULL
+    - BEAR
+    - "3L"
+    - "3S"
+    - "5L"
+    - "5S"
+    - "2L"
+    - "2S"
+  stablecoins:
+    - USDT
+    - USDC
+    - BUSD
+    - DAI
+    - TUSD
+    - FDUSD
+    - USDP
+    - PYUSD
+    - USDE
+    - USD1
+    - RLUSD
+  leveraged_safe_whitelist:
+    - JUP
+    - SUPER
+    - SYRUP
+
+# Default top-level (di-override oleh daftar portofolio di bawah)
+strategy:
+  name: intraday_momentum
+  tf_signal: "15m"
+  tf_confirm: "1h"
+  pump_vol_x: 1.8
+  dry_candles: 2
+  dry_ratio_max: 0.6
+  pullback_min: 0.20
+  pullback_max: 0.55
+  trend_filter: ema21
+  max_24h_gain_pct: 80.0
+  cooldown_after_sl_hours: 2.0
+  entry_len: 20
+  atr_sl_mult: 2.0
+  sl_min_pct: 2.0
+  regime_symbol: ""
+  regime_tf: "4h"
+  regime_slope_bars: 0
+  rs_lookback_bars: 0
+
+exit:
+  sl_max_pct: 6.0
+  tp1_pct: 6.0
+  tp1_fraction: 0.5
+  trailing_pct: 2.5
+  time_stop_hours: 24.0
+  time_stop_min_gain_pct: 0.5
+  emergency_vol_x: 3.0
+  donchian_exit_len: 0
+
+risk:
+  risk_per_trade_pct: 0.35
+  max_positions: 3
+  max_exposure_per_coin_pct: 20.0
+  daily_loss_limit_pct: 2.0
+  max_consecutive_sl: 3
+  max_drawdown_pct: 10.0
+  max_slippage_pct: 1.0
+  order_timeout_sec: 30
+
+costs:
+  fee_pct: 0.1
+  slippage_pct: 0.3
+
+# Portofolio gabungan: 2 strategi beku tetap terisolasi + 1 slot intraday aktif
+portfolio:
+  - strategy_id: three_phase_v2
+    enabled: true
+    universe_type: scanner_watchlist
+    scanner_filter:
+      min_quote_volume_24h: 10000000.0
+      min_change_24h_pct: 10.0
+      min_vol_spike_x: 3.0
+      max_spread_pct: 0.30
+      min_depth_usdt_1pct: 50000.0
+    strategy:
+      name: three_phase
+      tf_signal: "1h"
+      tf_confirm: "4h"
+      pump_vol_x: 3.0
+      dry_candles: 2
+      dry_ratio_max: 0.6
+      pullback_min: 0.20
+      pullback_max: 0.55
+      trend_filter: ema21
+      max_24h_gain_pct: 60.0
+      cooldown_after_sl_hours: 6.0
+      entry_len: 30
+      atr_sl_mult: 1.8
+      sl_min_pct: 2.0
+      regime_symbol: "BTC/USDT"
+      regime_tf: "4h"
+      regime_slope_bars: 0
+      rs_lookback_bars: 0
+    exit:
+      sl_max_pct: 6.0
+      tp1_pct: 8.0
+      tp1_fraction: 0.5
+      trailing_pct: 4.5
+      time_stop_hours: 96.0
+      time_stop_min_gain_pct: 1.0
+      emergency_vol_x: 3.0
+      donchian_exit_len: 0
+
+  - strategy_id: trend_breakout_v1
+    enabled: true
+    universe_type: fixed
+    fixed_symbols:
+      - "ADA/USDT"
+      - "AVAX/USDT"
+      - "BTC/USDT"
+      - "DOGE/USDT"
+      - "ETH/USDT"
+      - "JUP/USDT"
+      - "LINK/USDT"
+      - "NEAR/USDT"
+      - "PEPE/USDT"
+      - "SOL/USDT"
+      - "SUI/USDT"
+      - "XRP/USDT"
+    strategy:
+      name: trend_breakout
+      tf_signal: "4h"
+      tf_confirm: "1d"
+      pump_vol_x: 3.0
+      dry_candles: 2
+      dry_ratio_max: 0.6
+      pullback_min: 0.20
+      pullback_max: 0.55
+      trend_filter: ema21
+      max_24h_gain_pct: 60.0
+      cooldown_after_sl_hours: 8.0
+      entry_len: 40
+      atr_sl_mult: 3.0
+      sl_min_pct: 2.0
+      regime_symbol: "BTC/USDT"
+      regime_tf: "1d"
+      regime_slope_bars: 5
+      rs_lookback_bars: 14
+    exit:
+      sl_max_pct: 18.0
+      tp1_pct: 12.0
+      tp1_fraction: 0.5
+      trailing_pct: 5.0
+      time_stop_hours: 240.0
+      time_stop_min_gain_pct: 1.0
+      emergency_vol_x: 4.0
+      donchian_exit_len: 15
+
+  - strategy_id: intraday_active_v1
+    enabled: true
+    universe_type: hybrid
+    fixed_symbols:
+      - "ADA/USDT"
+      - "AVAX/USDT"
+      - "BTC/USDT"
+      - "DOGE/USDT"
+      - "ETH/USDT"
+      - "JUP/USDT"
+      - "LINK/USDT"
+      - "NEAR/USDT"
+      - "PEPE/USDT"
+      - "SOL/USDT"
+      - "SUI/USDT"
+      - "XRP/USDT"
+    strategy:
+      name: intraday_momentum
+      tf_signal: "15m"
+      tf_confirm: "1h"
+      pump_vol_x: 1.8
+      dry_candles: 2
+      dry_ratio_max: 0.6
+      pullback_min: 0.20
+      pullback_max: 0.55
+      trend_filter: ema21
+      max_24h_gain_pct: 80.0
+      cooldown_after_sl_hours: 2.0
+      entry_len: 20
+      atr_sl_mult: 2.0
+      sl_min_pct: 2.0
+      regime_symbol: ""
+      regime_tf: "4h"
+      regime_slope_bars: 0
+      rs_lookback_bars: 0
+    exit:
+      sl_max_pct: 6.0
+      tp1_pct: 6.0
+      tp1_fraction: 0.5
+      trailing_pct: 2.5
+      time_stop_hours: 24.0
+      time_stop_min_gain_pct: 0.5
+      emergency_vol_x: 3.0
+      donchian_exit_len: 0
+    risk:
+      risk_per_trade_pct: 0.25
+      max_positions: 3
+      max_exposure_per_coin_pct: 15.0
+      daily_loss_limit_pct: 2.0
+      max_consecutive_sl: 3
+      max_drawdown_pct: 10.0
+      max_slippage_pct: 1.0
+      order_timeout_sec: 30
+
+live:
+  max_total_capital_usdt: 50.0
+  max_capital_per_trade_usdt: 20.0
+  use_testnet: true
+
+notify:
+  desktop: true
+  sound: true
+  telegram_enabled: false
+
+dashboard:
+  host: "127.0.0.1"
+  port: 8501
+
+logging:
+  level: INFO
+  max_bytes: 10485760
+  backup_count: 5
+
+paths:
+  db_path: "data/bot.db"
+  data_dir: "data/ohlcv"
+  logs_dir: "logs"
+  reports_dir: "reports"
+  lock_file: "data/bot.lock"
+  stop_file: "STOP"
+
+llm:
+  enabled: false
+  role: advisor
+  provider: openai_compatible
+  base_url: ""
+  model: ""
+  api_key_env: LLM_API_KEY
+  timeout_sec: 10
+  max_retries: 2
+  temperature: 0.1
+  max_calls_per_hour: 60
+  daily_budget_usd: 1.0
+  price_per_1m_input: 0.0
+  price_per_1m_output: 0.0
+  fallback_providers: []

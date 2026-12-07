@@ -62,6 +62,7 @@ class MarketScanner:
         sleep_fn: Callable[[float], None] = time.sleep,
         batch_size: int = 20,
         batch_delay_sec: float = 0.0,
+        max_1h_scan_pairs: int = 25,
         logger: logging.Logger | None = None,
     ) -> None:
         self.config = config
@@ -71,6 +72,7 @@ class MarketScanner:
         self._sleep = sleep_fn
         self.batch_size = max(1, int(batch_size))
         self.batch_delay_sec = max(0.0, float(batch_delay_sec))
+        self.max_1h_scan_pairs = max(1, int(max_1h_scan_pairs))
         self._logger = logger or logging.getLogger("trading_bot.scanner")
         self.snapshot_collector = SnapshotCollector(db)
         self.watchlist_manager = WatchlistManager(db, clock=self.clock)
@@ -175,12 +177,28 @@ class MarketScanner:
                 continue
             liquid_pairs.append((mkt.symbol, price, change_24h, quote_vol_24h))
 
+        if len(liquid_pairs) > self.max_1h_scan_pairs:
+            gainers = sorted(
+                (p for p in liquid_pairs if p[2] >= scfg.min_change_24h_pct),
+                key=lambda p: (-p[2], p[0]),
+            )
+            others = sorted(
+                (p for p in liquid_pairs if p[2] < scfg.min_change_24h_pct),
+                key=lambda p: (-p[3], p[0]),
+            )
+            remaining_slots = max(0, self.max_1h_scan_pairs - len(gainers))
+            pairs_to_scan = gainers + others[:remaining_slots]
+            for skipped_sym, _px, _chg, _qv in others[remaining_slots:]:
+                rejected[skipped_sym] = "below_change_and_spike_threshold"
+        else:
+            pairs_to_scan = liquid_pairs
+
         snapshots: list[TickerSnapshot] = []
         passing_entries: list[WatchlistEntry] = []
         errors: list[tuple[str, str]] = []
         candidates_checked = 0
 
-        for idx, (symbol, price, change_24h, quote_vol_24h) in enumerate(liquid_pairs):
+        for idx, (symbol, price, change_24h, quote_vol_24h) in enumerate(pairs_to_scan):
             if idx > 0 and idx % self.batch_size == 0 and self.batch_delay_sec > 0:
                 self._sleep(self.batch_delay_sec)
 

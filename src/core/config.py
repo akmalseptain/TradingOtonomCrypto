@@ -22,8 +22,17 @@ _ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _ALLOWED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _ALLOWED_LLM_ROLES = frozenset({"advisor", "strategy"})
 _ALLOWED_LLM_PROVIDERS = frozenset({"openai_compatible", "anthropic", "gemini", "local"})
-_ALLOWED_UNIVERSE_TYPES = frozenset({"scanner_watchlist", "fixed"})
+_ALLOWED_UNIVERSE_TYPES = frozenset({"scanner_watchlist", "fixed", "hybrid"})
 _STRATEGY_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+@dataclass(frozen=True)
+class SlotScannerFilter:
+    min_quote_volume_24h: float | None = None
+    min_change_24h_pct: float | None = None
+    min_vol_spike_x: float | None = None
+    max_spread_pct: float | None = None
+    min_depth_usdt_1pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -41,7 +50,7 @@ class ScannerConfig:
     leveraged_safe_whitelist: tuple[str, ...]
 
 
-_ALLOWED_STRATEGY_NAMES = frozenset({"three_phase", "trend_breakout"})
+_ALLOWED_STRATEGY_NAMES = frozenset({"three_phase", "trend_breakout", "intraday_momentum"})
 
 
 @dataclass(frozen=True)
@@ -173,6 +182,7 @@ class PortfolioStrategyConfig:
     exit: ExitConfig
     risk: RiskConfig
     frozen_config_hash: str
+    scanner_filter: SlotScannerFilter | None = None
 
 
 def compute_frozen_config_hash(
@@ -805,6 +815,72 @@ def _parse_risk_config(risk_raw: dict[str, Any], *, section_name: str = "risk") 
     )
 
 
+def _parse_slot_scanner_filter(
+    raw: Any,
+    section_name: str,
+) -> SlotScannerFilter | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{section_name}.scanner_filter harus berupa mapping/object YAML")
+    allowed_keys = {
+        "min_quote_volume_24h",
+        "min_change_24h_pct",
+        "min_vol_spike_x",
+        "max_spread_pct",
+        "min_depth_usdt_1pct",
+    }
+    unknown = set(raw.keys()) - allowed_keys
+    if unknown:
+        raise ConfigError(
+            f"Key tidak dikenal di '{section_name}.scanner_filter': {', '.join(sorted(unknown))}"
+        )
+
+    return SlotScannerFilter(
+        min_quote_volume_24h=(
+            _as_float(
+                raw["min_quote_volume_24h"],
+                f"{section_name}.scanner_filter.min_quote_volume_24h",
+                gt=0.0,
+            )
+            if raw.get("min_quote_volume_24h") is not None
+            else None
+        ),
+        min_change_24h_pct=(
+            _as_float(
+                raw["min_change_24h_pct"],
+                f"{section_name}.scanner_filter.min_change_24h_pct",
+                gt=0.0,
+            )
+            if raw.get("min_change_24h_pct") is not None
+            else None
+        ),
+        min_vol_spike_x=(
+            _as_float(
+                raw["min_vol_spike_x"], f"{section_name}.scanner_filter.min_vol_spike_x", gt=1.0
+            )
+            if raw.get("min_vol_spike_x") is not None
+            else None
+        ),
+        max_spread_pct=(
+            _as_float(
+                raw["max_spread_pct"], f"{section_name}.scanner_filter.max_spread_pct", gt=0.0
+            )
+            if raw.get("max_spread_pct") is not None
+            else None
+        ),
+        min_depth_usdt_1pct=(
+            _as_float(
+                raw["min_depth_usdt_1pct"],
+                f"{section_name}.scanner_filter.min_depth_usdt_1pct",
+                gt=0.0,
+            )
+            if raw.get("min_depth_usdt_1pct") is not None
+            else None
+        ),
+    )
+
+
 def _parse_portfolio_config(
     portfolio_raw: Any,
     scanner_cfg: ScannerConfig,
@@ -827,7 +903,7 @@ def _parse_portfolio_config(
             sec,
             entry,
             {"strategy_id", "universe_type", "strategy", "exit"},
-            optional_keys={"enabled", "fixed_symbols", "risk"},
+            optional_keys={"enabled", "fixed_symbols", "risk", "scanner_filter"},
         )
         strategy_id = _as_non_empty_str(entry["strategy_id"], f"{sec}.strategy_id").lower()
         if not _STRATEGY_ID_RE.match(strategy_id):
@@ -851,10 +927,11 @@ def _parse_portfolio_config(
         if raw_fixed is None:
             raw_fixed = []
         fixed_symbols = _as_str_tuple(raw_fixed, f"{sec}.fixed_symbols")
-        if universe_type == "fixed":
+        if universe_type in {"fixed", "hybrid"}:
             if len(fixed_symbols) == 0:
                 raise ConfigError(
-                    f"{sec}.fixed_symbols wajib diisi minimal 1 pair jika universe_type='fixed'"
+                    f"{sec}.fixed_symbols wajib diisi minimal 1 pair "
+                    f"jika universe_type='{universe_type}'"
                 )
             for sym in fixed_symbols:
                 if "/" not in sym:
@@ -868,7 +945,7 @@ def _parse_portfolio_config(
             strat_map,
             scanner_cfg,
             section_name=f"{sec}.strategy",
-            check_scanner_gain=(universe_type == "scanner_watchlist"),
+            check_scanner_gain=(universe_type in {"scanner_watchlist", "hybrid"}),
         )
         exit_map = _require_mapping(entry, "exit")
         sub_exit = _parse_exit_config(
@@ -879,6 +956,7 @@ def _parse_portfolio_config(
             sub_risk = _parse_risk_config(risk_map, section_name=f"{sec}.risk")
         else:
             sub_risk = default_risk
+        scanner_filter = _parse_slot_scanner_filter(entry.get("scanner_filter"), sec)
 
         frozen_hash = compute_frozen_config_hash(
             strategy_id=strategy_id,
@@ -898,6 +976,7 @@ def _parse_portfolio_config(
                 exit=sub_exit,
                 risk=sub_risk,
                 frozen_config_hash=frozen_hash,
+                scanner_filter=scanner_filter,
             )
         )
     return tuple(slots)
