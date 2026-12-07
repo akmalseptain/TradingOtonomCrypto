@@ -8,6 +8,7 @@ import signal as os_signal
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -249,15 +250,73 @@ def _build_exchange(
     )
 
 
+_PUBLIC_FALLBACK_EXCHANGES = ("gate", "kucoin", "bybit", "binance", "okx", "kraken")
+
+
+def _connect_exchange_with_public_fallback(
+    config: BotConfig,
+    logger: Any,
+    exchange_factory: Callable[[BotConfig], ExchangeClient] | None,
+    *,
+    allow_fallback: bool = True,
+    fallback_candidates: Sequence[str] = _PUBLIC_FALLBACK_EXCHANGES,
+) -> tuple[BotConfig, ExchangeClient, dict[str, Any]]:
+    client = _build_exchange(config, logger, exchange_factory)
+    try:
+        info = client.check_connectivity()
+        return config, client, info
+    except ExchangeConnectivityError as primary_exc:
+        if (
+            not allow_fallback
+            or exchange_factory is not None
+            or config.mode == Mode.LIVE
+            or config.execution_target == ExecutionTarget.LIVE
+        ):
+            raise
+
+        logger.warning(
+            "Exchange '%s' tidak terjangkau (%s); mencoba fallback publik otomatis...",
+            config.exchange_id,
+            primary_exc,
+        )
+        for cand in fallback_candidates:
+            cand_id = cand.strip().lower()
+            if not cand_id or cand_id == config.exchange_id:
+                continue
+            try:
+                fb_client = ExchangeClient(
+                    cand_id,
+                    timeout_ms=8_000,
+                    max_retries=1,
+                    base_backoff_sec=0.5,
+                    logger=logger,
+                )
+                info = fb_client.check_connectivity()
+                logger.warning(
+                    "Fallback publik berhasil: '%s' tidak terjangkau, memakai '%s'.",
+                    config.exchange_id,
+                    cand_id,
+                )
+                print(
+                    f"[INFO] Exchange '{config.exchange_id}' tidak terjangkau; "
+                    f"otomatis memakai '{cand_id}'."
+                )
+                return replace(config, exchange_id=cand_id), fb_client, info
+            except Exception:
+                continue
+        raise primary_exc
+
+
 def _handle_healthcheck(
     config: BotConfig,
     repo: BaseRepository,
     logger: Any,
     exchange_factory: Callable[[BotConfig], ExchangeClient] | None = None,
 ) -> int:
-    client = _build_exchange(config, logger, exchange_factory)
     try:
-        info = client.check_connectivity()
+        _eff_cfg, _client, info = _connect_exchange_with_public_fallback(
+            config, logger, exchange_factory
+        )
     except ExchangeConnectivityError as exc:
         repo.record_error("exchange.healthcheck", str(exc))
         logger.error("%s", exc)
@@ -289,16 +348,17 @@ def _handle_scan(
     clock: Clock | None = None,
     exchange_factory: Callable[[BotConfig], ExchangeClient] | None = None,
 ) -> int:
-    client = _build_exchange(config, logger, exchange_factory)
     try:
-        client.check_connectivity()
+        eff_cfg, client, _info = _connect_exchange_with_public_fallback(
+            config, logger, exchange_factory
+        )
     except ExchangeConnectivityError as exc:
         repo.record_error("scanner", str(exc))
         logger.error("%s", exc)
         print(f"[GAGAL] {exc}", file=sys.stderr)
         return 1
 
-    scanner = MarketScanner(config, client, db, clock=clock, logger=logger)
+    scanner = MarketScanner(eff_cfg, client, db, clock=clock, logger=logger)
     result = scanner.scan()
     print(
         f"[OK] Scan selesai | Spot: {result.total_spot_pairs} | "
@@ -325,17 +385,18 @@ def _handle_signal(
     clock: Clock | None = None,
     exchange_factory: Callable[[BotConfig], ExchangeClient] | None = None,
 ) -> int:
-    client = _build_exchange(config, logger, exchange_factory)
     try:
-        client.check_connectivity()
+        eff_cfg, client, _info = _connect_exchange_with_public_fallback(
+            config, logger, exchange_factory
+        )
     except ExchangeConnectivityError as exc:
         repo.record_error("signal", str(exc))
         logger.error("%s", exc)
         print(f"[GAGAL] {exc}", file=sys.stderr)
         return 1
 
-    cache = OHLCVCache(config.paths.data_dir)
-    runner = SignalModeRunner(config, client, db, cache, clock=clock, logger=logger)
+    cache = OHLCVCache(eff_cfg.paths.data_dir)
+    runner = SignalModeRunner(eff_cfg, client, db, cache, clock=clock, logger=logger)
 
     if getattr(args, "once", False):
         res = runner.run_once()

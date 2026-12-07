@@ -323,3 +323,56 @@ def test_cli_paper_once_and_future_stage_notice(tmp_path: Path) -> None:
     cfg_live_semi = tmp_path / "config_live_semi.yaml"
     cfg_live_semi.write_text(yaml.safe_dump(data), encoding="utf-8")
     assert main(["--config", str(cfg_live_semi), "semi", "--once"]) == 1
+
+
+def test_public_exchange_fallback_non_live_and_blocked_in_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import logging
+    from dataclasses import replace
+
+    import main as main_mod
+    from src.core.config import load_config
+    from src.core.errors import ExchangeConnectivityError
+    from src.core.models import ExecutionTarget, Mode
+
+    cfg = load_config(_write_test_config(tmp_path), env_path=None)
+    logger = logging.getLogger("test_fallback")
+
+    class _FailEx:
+        has = {"fetchTickers": True, "fetchOHLCV": True, "fetchOrderBook": True}
+
+        def load_markets(self, reload: bool = False):
+            raise RuntimeError("ISP block")
+
+    def fake_build(exchange_id: str, **_kw):
+        if exchange_id == "gate":
+            return FakeCcxtExchange()
+        return _FailEx()
+
+    monkeypatch.setattr(ExchangeClient, "_build_ccxt_exchange", staticmethod(fake_build))
+
+    eff_cfg, client, info = main_mod._connect_exchange_with_public_fallback(
+        replace(cfg, exchange_id="okx", mode=Mode.SIGNAL),
+        logger,
+        None,
+        fallback_candidates=("gate", "kucoin"),
+    )
+    assert eff_cfg.exchange_id == "gate"
+    assert client.exchange_id == "gate"
+    assert info["exchange_id"] == "gate"
+
+    with pytest.raises(ExchangeConnectivityError):
+        main_mod._connect_exchange_with_public_fallback(
+            replace(cfg, exchange_id="okx", mode=Mode.LIVE),
+            logger,
+            None,
+            fallback_candidates=("gate",),
+        )
+    with pytest.raises(ExchangeConnectivityError):
+        main_mod._connect_exchange_with_public_fallback(
+            replace(cfg, exchange_id="okx", execution_target=ExecutionTarget.LIVE),
+            logger,
+            None,
+            fallback_candidates=("gate",),
+        )

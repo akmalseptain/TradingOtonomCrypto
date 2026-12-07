@@ -18,9 +18,18 @@ for arg in "$@"; do
   fi
 done
 
-if [[ "$HAS_CUSTOM_CONFIG" -eq 0 && ! -f "$SCRIPT_DIR/config.yaml" && -f "$SCRIPT_DIR/config.example.yaml" ]]; then
-  echo "Error: config.yaml belum dibuat. Salin config.portfolio.example.yaml (atau config.example.yaml) menjadi config.yaml terlebih dahulu." >&2
-  exit 1
+if [[ "$HAS_CUSTOM_CONFIG" -eq 0 && ! -f "$SCRIPT_DIR/config.yaml" ]]; then
+  if [[ -f "$SCRIPT_DIR/config.portfolio.example.yaml" ]]; then
+    cp "$SCRIPT_DIR/config.portfolio.example.yaml" "$SCRIPT_DIR/config.yaml"
+    echo "[INFO] Membuat config.yaml otomatis dari config.portfolio.example.yaml"
+  elif [[ -f "$SCRIPT_DIR/config.example.yaml" ]]; then
+    cp "$SCRIPT_DIR/config.example.yaml" "$SCRIPT_DIR/config.yaml"
+    echo "[INFO] Membuat config.yaml otomatis dari config.example.yaml"
+  fi
+fi
+
+if [[ ! -f "$SCRIPT_DIR/.env" && -f "$SCRIPT_DIR/.env.example" ]]; then
+  cp "$SCRIPT_DIR/.env.example" "$SCRIPT_DIR/.env"
 fi
 
 if [[ $# -eq 0 ]]; then
