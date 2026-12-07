@@ -144,7 +144,9 @@ def build_parser() -> argparse.ArgumentParser:
     rep_parser.add_argument(
         "--forward",
         action="store_true",
-        help="Hasilkan laporan forward test v3 (bootstrap >= 10.000, CI 80/95%, verdict 3 tingkat)",
+        help=(
+            "Hasilkan laporan forward test v3 (bootstrap >= 10.000, CI 80/95%%, verdict 3 tingkat)"
+        ),
     )
     rep_parser.add_argument(
         "--frozen-after",
